@@ -6,7 +6,7 @@
 #
 # Environment:
 #   AWS_USE_VERSION  release tag to install, e.g. v0.1.5 (default: latest)
-#   PREFIX           installs to $PREFIX/bin (default: ~/.local)
+#   PREFIX           installs to $PREFIX/bin (default: ~/.local, or /usr/local under sudo)
 #
 # POSIX sh: Ubuntu runs this under dash.
 set -eu
@@ -60,7 +60,9 @@ main() {
 	esac
 	base="https://github.com/$repo/releases/download/$tag"
 
-	prefix=${PREFIX:-$HOME/.local}
+	# Under sudo, HOME is root's, so ~/.local would be root's too.
+	if [ -n "${SUDO_USER:-}" ]; then default_prefix=/usr/local; else default_prefix=$HOME/.local; fi
+	prefix=${PREFIX:-$default_prefix}
 	bindir="${prefix%/}/bin"
 	asset="aws-use_${os}_${arch}.tar.gz"
 
