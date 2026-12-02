@@ -1,0 +1,89 @@
+#!/bin/sh
+# Installs the aws-use release binary for this OS/architecture, verified
+# against the release's checksums.txt.
+#
+#   curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
+#
+# Environment:
+#   AWS_USE_VERSION  release tag to install, e.g. v0.1.5 (default: latest)
+#   PREFIX           installs to $PREFIX/bin (default: ~/.local)
+#
+# POSIX sh: Ubuntu runs this under dash.
+set -eu
+
+repo=dbaggott/aws-use
+
+die() {
+	echo "aws-use install: $*" >&2
+	exit 1
+}
+
+sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | awk '{print $1}'
+	else
+		die "need sha256sum or shasum to verify the download"
+	fi
+}
+
+# Everything runs from main, called on the last line, so a download cut off
+# mid-script executes nothing.
+main() {
+	command -v curl >/dev/null 2>&1 || die "curl is required"
+
+	case "$(uname -s)" in
+	Linux) os=linux ;;
+	Darwin) os=darwin ;;
+	*) die "unsupported OS: $(uname -s) (releases cover Linux and macOS)" ;;
+	esac
+	case "$(uname -m)" in
+	x86_64 | amd64) arch=amd64 ;;
+	aarch64 | arm64) arch=arm64 ;;
+	*) die "unsupported architecture: $(uname -m) (releases cover amd64 and arm64)" ;;
+	esac
+
+	version=${AWS_USE_VERSION:-latest}
+	case "$version" in
+	latest) base="https://github.com/$repo/releases/latest/download" ;;
+	v*) base="https://github.com/$repo/releases/download/$version" ;;
+	*) base="https://github.com/$repo/releases/download/v$version" ;;
+	esac
+
+	bindir="${PREFIX:-$HOME/.local}/bin"
+	asset="aws-use_${os}_${arch}.tar.gz"
+
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+
+	echo "Downloading $asset ($version)…"
+	curl -fsSL -o "$tmp/$asset" "$base/$asset" ||
+		die "download failed: $base/$asset (does release '$version' exist?)"
+	curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt" ||
+		die "download failed: $base/checksums.txt"
+
+	want=$(awk -v f="$asset" '$2 == f {print $1}' "$tmp/checksums.txt")
+	[ -n "$want" ] || die "$asset is not listed in checksums.txt"
+	got=$(sha256 "$tmp/$asset")
+	[ "$got" = "$want" ] || die "checksum mismatch for $asset (expected $want, got $got)"
+
+	tar -xzf "$tmp/$asset" -C "$tmp" aws-use
+	mkdir -p "$bindir"
+	install -m 0755 "$tmp/aws-use" "$bindir/aws-use"
+	echo "Installed aws-use $("$bindir/aws-use" version) to $bindir/aws-use"
+
+	case ":$PATH:" in
+	*":$bindir:"*) ;;
+	*) echo "Note: $bindir is not on your PATH; add it in your shell startup file." ;;
+	esac
+
+	cat <<'EOF'
+
+Next, add the shell hook to ~/.zshrc or ~/.bashrc, then restart your shell:
+
+  eval "$(aws-use shellenv)"
+EOF
+}
+
+main
