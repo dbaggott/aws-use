@@ -1,20 +1,21 @@
 # aws-use
 
-Switch AWS IAM Identity Center (SSO) accounts and roles in your shell, across every SSO session you have.
+Switch AWS SSO sessions, accounts, and roles in one command.
 
 ```
-$ aws-use dnbg admin
-* dnbg    dnbg-management   626716204703   AdministratorAccess  (expires in 8h)
+$ aws-use acme prod admin
+* acme    acme-production   123456789012   AdministratorAccess  (expires in 8h)
 ```
 
 ## Why aws-use?
 
-* **No hand-written profiles:** Discovers every account/role you can assume and creates the `~/.aws/config` profile on first use.
-* **Multiple SSO orgs:** Work and personal sessions in one list.
-* **Works with everything:** Sets `AWS_PROFILE` to a normal SSO profile, so the AWS CLI, SDKs and Terraform just work.
-* **Shares your login:** Uses the same token cache as `aws sso login`.
-* **Console in one command:** Open the AWS console for any account/role without switching your shell.
-* **Fast and self-contained:** One small Go binary with no runtime or dependencies to install.
+`aws-use` is a small Go binary that gets out of the way:
+
+* **Type what you mean:** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately.
+* **No config sprawl:** Discovers your accounts and roles on the fly, and only writes a profile to `~/.aws/config` the first time you use it.
+* **Plain AWS profiles:** Sets `AWS_PROFILE` to a standard SSO profile and shares the `aws sso login` token cache. The AWS CLI, Terraform, and SDKs just work.
+* **All your orgs in one place:** Work, client, and personal SSO sessions live in one list.
+* **No portal URLs to remember:** Run `aws-use console` to open the AWS console for any account/role, even without switching your shell.
 
 ## Install
 
@@ -30,7 +31,7 @@ On Linux (or macOS without Homebrew):
 curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
 ```
 
-Then add the shell hook to `~/.zshrc` or `~/.bashrc` (required — it's what lets `aws-use` set `AWS_PROFILE`):
+Both end by printing the shell hook to add to `~/.zshrc` or `~/.bashrc`. It's required: it's what lets `aws-use` set `AWS_PROFILE`.
 
 ```sh
 eval "$(aws-use shellenv)"
@@ -54,7 +55,7 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 
 | Command | What it does |
 | :--- | :--- |
-| `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match session, account and role names; a unique match switches immediately. |
+| `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match account names, IDs and roles anywhere, ignoring case; a word equal to a session name picks that session. A unique match switches immediately. |
 | `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. Alias: `open`. |
