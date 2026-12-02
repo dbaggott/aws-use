@@ -1,53 +1,61 @@
 # aws-use
 
-Switch AWS IAM Identity Center (SSO) accounts and roles in your shell, across every SSO session you have.
+Switch AWS SSO sessions, accounts, and roles in one command.
 
 ```
-$ aws-use dnbg admin
-* dnbg    dnbg-management   626716204703   AdministratorAccess  (expires in 8h)
+$ aws-use acme prod admin
+* acme    acme-production   123456789012   AdministratorAccess  (expires in 8h)
 ```
 
 ## Why aws-use?
 
-* **No hand-written profiles:** Discovers every account/role you can assume and creates the `~/.aws/config` profile on first use.
-* **Multiple SSO orgs:** Work and personal sessions in one list.
-* **Works with everything:** Sets `AWS_PROFILE` to a normal SSO profile, so the AWS CLI, SDKs and Terraform just work.
-* **Shares your login:** Uses the same token cache as `aws sso login`.
-* **Console in one command:** Open the AWS console for any account/role without switching your shell.
-* **Fast and self-contained:** One small Go binary with no runtime or dependencies to install.
+* **No profiles to write:** Every account and role you can assume is discovered from your SSO login. A profile is written to `~/.aws/config` only the first time you use it.
+* **Type what you mean:** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately; otherwise you pick from the matches.
+* **Logs in for you:** Switching renews your session silently, and opens the browser only when it has to. It shares the `aws sso login` token cache.
+* **All your orgs in one place:** Work, client, and personal SSO sessions live in one list.
+* **Plain AWS profiles:** Sets `AWS_PROFILE` to a standard SSO profile, so the AWS CLI, Terraform, and SDKs just work.
+* **Console in one command:** `aws-use console` opens the AWS console for any account/role, even without switching your shell.
+* **One small binary:** A single Go executable with no runtime to install.
 
 ## Install
+
+On macOS with Homebrew (recommended):
 
 ```sh
 brew install dbaggott/tap/aws-use
 ```
 
-Then add the shell hook to `~/.zshrc` or `~/.bashrc` (required — it's what lets `aws-use` set `AWS_PROFILE`):
+On Linux (or macOS without Homebrew):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
+```
+
+Both end by printing the shell hook to add to `~/.zshrc` or `~/.bashrc`. It's required: it's what lets `aws-use` set `AWS_PROFILE`.
 
 ```sh
 eval "$(aws-use shellenv)"
 ```
 
-Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet? Run `aws configure sso` once per portal.
+Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet? Run `aws configure sso` once per portal, and give it a session name: leaving the name blank writes the legacy format, which `aws-use` can't read.
 
 <details>
-<summary>Other install methods</summary>
+<summary>Install script options</summary>
+
+`install.sh` verifies the release checksum and installs to `~/.local/bin`; pipe to `sudo sh` for `/usr/local/bin`. Set `AWS_USE_VERSION` to pin a release, or `PREFIX` to install to `$PREFIX/bin`, on the `sh` side of the pipe:
 
 ```sh
-go install github.com/dbaggott/aws-use@latest
+curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.5 sh
 ```
 
-```sh
-git clone https://github.com/dbaggott/aws-use.git && cd aws-use
-make install                        # ~/.local/bin; or PREFIX=/usr/local
-```
+Only Homebrew installs shell completions. To install by hand, download `aws-use_<os>_<arch>.tar.gz` from the [releases page](https://github.com/dbaggott/aws-use/releases) and put `aws-use` on your `PATH`.
 </details>
 
 ## Commands
 
 | Command | What it does |
 | :--- | :--- |
-| `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match session, account and role names; a unique match switches immediately. |
+| `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match account names, IDs and roles anywhere, ignoring case; a word equal to a session name picks that session. A unique match switches immediately. |
 | `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. Alias: `open`. |
@@ -77,12 +85,15 @@ aws-use console --print                                 # print the link instead
 <details>
 <summary>Development</summary>
 
+Needs Go 1.25+.
+
 ```sh
 source dev.sh    # build from the checkout and load the hook + completion into this shell
 make test        # go test -race -cover
 make lint        # golangci-lint + gofmt
-make shellcheck  # lint the shell hook + test harness
+make shellcheck  # lint the shell hook, install.sh + test harness
 make shelltest   # run the hook under bash 3.2 and zsh
+make install     # install the checkout's build to ~/.local/bin; or PREFIX=/usr/local
 ```
 
 **Releasing:** bump `VERSION` and merge to `main`. CI tags `v<VERSION>`, publishes the GitHub Release and updates the Homebrew formula.
