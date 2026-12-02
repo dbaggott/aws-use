@@ -92,7 +92,7 @@ session, e.g. `dnbg`).
 
 ## Install
 
-Pick one. Homebrew installs the latest [release](https://github.com/dbaggott/aws-use/releases) (and shell completions); from source builds whatever you have checked out. **After installing, add the shell hook** (below) — the tool can't switch your shell without it.
+Pick one. Homebrew and the prebuilt binary install the latest [release](https://github.com/dbaggott/aws-use/releases) (and shell completions); from source builds whatever you have checked out. **After installing, add the shell hook** (below) — the tool can't switch your shell without it.
 
 ### Homebrew (recommended on macOS)
 
@@ -100,6 +100,21 @@ Pick one. Homebrew installs the latest [release](https://github.com/dbaggott/aws
 brew tap dbaggott/tap
 brew install aws-use
 ```
+
+### Prebuilt binary (Linux, or macOS without Homebrew)
+
+No Go toolchain needed. Downloads the latest release for your OS/architecture
+into `~/.local/bin` (make sure that's on your `PATH`):
+
+```sh
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m); case "$arch" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+mkdir -p ~/.local/bin
+curl -fsSL "https://github.com/dbaggott/aws-use/releases/latest/download/aws-use_${os}_${arch}.tar.gz" \
+  | tar -xz -C ~/.local/bin aws-use
+```
+
+The `go install` and from-source options below need Go 1.25+ installed.
 
 ### go install
 
