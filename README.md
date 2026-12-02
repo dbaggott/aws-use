@@ -92,7 +92,7 @@ session, e.g. `dnbg`).
 
 ## Install
 
-Pick one. Homebrew and the prebuilt binary install the latest [release](https://github.com/dbaggott/aws-use/releases) (and shell completions); from source builds whatever you have checked out. **After installing, add the shell hook** (below) — the tool can't switch your shell without it.
+Pick one. Homebrew and the prebuilt binary install the latest [release](https://github.com/dbaggott/aws-use/releases) (Homebrew also installs shell completions); from source builds whatever you have checked out. **After installing, add the shell hook** (below) — the tool can't switch your shell without it.
 
 ### Homebrew (recommended on macOS)
 
