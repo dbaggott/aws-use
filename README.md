@@ -18,11 +18,13 @@ $ aws-use dnbg admin
 
 ## Install
 
+On macOS with Homebrew (recommended):
+
 ```sh
 brew install dbaggott/tap/aws-use
 ```
 
-On Linux, or macOS without Homebrew:
+On Linux (or macOS without Homebrew):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
