@@ -14,7 +14,7 @@ $ aws-use dnbg admin
 * **Works with everything:** Sets `AWS_PROFILE` to a normal SSO profile, so the AWS CLI, SDKs and Terraform just work.
 * **Shares your login:** Uses the same token cache as `aws sso login`.
 * **Console in one command:** Open the AWS console for any account/role without switching your shell.
-* **Single binary:** No `aws` CLI or `jq` required.
+* **Fast and self-contained:** One small Go binary with no runtime or dependencies to install.
 
 ## Install
 
