@@ -44,23 +44,34 @@ main() {
 	*) die "unsupported architecture: $(uname -m) (releases cover amd64 and arm64)" ;;
 	esac
 
+	# "latest" is resolved to a tag once, so the tarball and checksums.txt
+	# come from the same release even if one is published mid-install.
 	version=${AWS_USE_VERSION:-latest}
 	case "$version" in
-	latest) base="https://github.com/$repo/releases/latest/download" ;;
-	v*) base="https://github.com/$repo/releases/download/$version" ;;
-	*) base="https://github.com/$repo/releases/download/v$version" ;;
+	latest)
+		url=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' \
+			"https://github.com/$repo/releases/latest") ||
+			die "could not reach https://github.com/$repo/releases/latest"
+		tag=${url##*/}
+		case "$tag" in v*) ;; *) die "could not resolve the latest release (got $url)" ;; esac
+		;;
+	v*) tag=$version ;;
+	*) tag=v$version ;;
 	esac
+	base="https://github.com/$repo/releases/download/$tag"
 
-	bindir="${PREFIX:-$HOME/.local}/bin"
+	prefix=${PREFIX:-$HOME/.local}
+	bindir="${prefix%/}/bin"
 	asset="aws-use_${os}_${arch}.tar.gz"
 
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
+	trap 'exit 130' INT TERM HUP
 
-	echo "Downloading $asset ($version)…"
-	curl -fsSL -o "$tmp/$asset" "$base/$asset" ||
-		die "download failed: $base/$asset (does release '$version' exist?)"
-	curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt" ||
+	echo "Downloading $asset ($tag)…"
+	curl -fsSL --retry 3 -o "$tmp/$asset" "$base/$asset" ||
+		die "download failed: $base/$asset (does release '$tag' exist?)"
+	curl -fsSL --retry 3 -o "$tmp/checksums.txt" "$base/checksums.txt" ||
 		die "download failed: $base/checksums.txt"
 
 	want=$(awk -v f="$asset" '$2 == f {print $1}' "$tmp/checksums.txt")
@@ -71,13 +82,18 @@ main() {
 	tar -xzf "$tmp/$asset" -C "$tmp" aws-use
 	mkdir -p "$bindir"
 	install -m 0755 "$tmp/aws-use" "$bindir/aws-use"
-	echo "Installed aws-use $("$bindir/aws-use" version) to $bindir/aws-use"
+	installed=$("$bindir/aws-use" version) ||
+		die "installed $bindir/aws-use, but it does not run on this machine"
+	echo "Installed aws-use $installed to $bindir/aws-use"
 
-	# $SHELL is the login shell, not this sh, so it names the file the user edits.
-	case "${SHELL##*/}" in
+	# $SHELL is the login shell, not this sh, so it names the file the user
+	# edits. Under sudo, HOME and SHELL are root's, so name neither.
+	shell=${SHELL:-}
+	if [ -n "${SUDO_USER:-}" ]; then shell=; fi
+	case "${shell##*/}" in
 	zsh) rc="$HOME/.zshrc" ;;
 	bash) rc="$HOME/.bashrc" ;;
-	*) rc="your bash or zsh startup file (the hook supports bash and zsh)" ;;
+	*) rc="your ~/.zshrc or ~/.bashrc (the hook supports zsh and bash)" ;;
 	esac
 
 	echo
