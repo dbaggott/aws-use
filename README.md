@@ -92,7 +92,7 @@ session, e.g. `dnbg`).
 
 ## Install
 
-Pick one. Homebrew installs the latest [release](https://github.com/dbaggott/aws-use/releases) (and shell completions); from source builds whatever you have checked out. **After installing, add the shell hook** (below) — the tool can't switch your shell without it.
+Pick one. Both install the latest [release](https://github.com/dbaggott/aws-use/releases); Homebrew also installs shell completions. **After installing, add the shell hook** (below) — the tool can't switch your shell without it.
 
 ### Homebrew (recommended on macOS)
 
@@ -101,20 +101,23 @@ brew tap dbaggott/tap
 brew install aws-use
 ```
 
-### go install
+### Linux (or macOS without Homebrew)
 
 ```sh
-go install github.com/dbaggott/aws-use@latest
+curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
 ```
 
-### From source
+It installs to `~/.local/bin`; pipe to `sudo sh` instead to install to
+`/usr/local/bin`. To pin a release or install elsewhere, set `AWS_USE_VERSION`
+or `PREFIX` (installs to `$PREFIX/bin`) on the `sh` side of the pipe:
 
 ```sh
-git clone https://github.com/dbaggott/aws-use.git
-cd aws-use
-make install                        # installs to ~/.local/bin
-# or: make install PREFIX=/usr/local
+curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.5 sh
 ```
+
+To do it by hand instead, download `aws-use_<os>_<arch>.tar.gz` from the
+[releases page](https://github.com/dbaggott/aws-use/releases) and put the
+`aws-use` binary on your `PATH`.
 
 ### Shell hook (required)
 
@@ -148,7 +151,7 @@ If a session's token is missing or expired, the switch flow logs you in first
 
 ## Development
 
-Build from the checkout and load the hook + completion into your current shell:
+Needs Go 1.25+. Build from the checkout and load the hook + completion into your current shell:
 
 ```sh
 source dev.sh
@@ -159,8 +162,15 @@ Checks:
 ```sh
 make test        # go test -race -cover
 make lint        # golangci-lint + gofmt
-make shellcheck  # lint the shellenv hook + test harness
+make shellcheck  # lint the shellenv hook, install.sh + test harness
 make shelltest   # exercise the hook under bash 3.2 + zsh
+```
+
+To install your checkout's build in place of a release:
+
+```sh
+make install                        # installs to ~/.local/bin
+make install PREFIX=/usr/local      # or elsewhere
 ```
 
 ## Releasing

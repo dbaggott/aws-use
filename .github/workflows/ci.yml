@@ -35,7 +35,7 @@ jobs:
       - run: make build
       - name: Smoke test
         run: ./aws-use version
-      - name: Shellcheck the shell we ship (hook + test harness)
+      - name: Shellcheck the shell we ship (hook, install.sh + test harness)
         run: make shellcheck   # shellcheck is preinstalled on ubuntu runners
 
   # The shellenv hook must work on macOS's stock bash (3.2, the oldest we
@@ -56,6 +56,30 @@ jobs:
       - name: Hook under zsh
         run: zsh test/shell_hook.sh ./aws-use
 
+  # install.sh against the published release, on both OSes it supports.
+  # Ubuntu's /bin/sh is dash, which keeps the script POSIX.
+  install-script:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest
+        run: |
+          PREFIX="$RUNNER_TEMP/latest" sh install.sh
+          "$RUNNER_TEMP/latest/bin/aws-use" version
+      - name: Install pinned version
+        run: |
+          AWS_USE_VERSION=v0.1.5 PREFIX="$RUNNER_TEMP/pinned" sh install.sh
+          test "$("$RUNNER_TEMP/pinned/bin/aws-use" version)" = 0.1.5
+      - name: Nonexistent version fails
+        run: |
+          if AWS_USE_VERSION=v0.0.0 PREFIX="$RUNNER_TEMP/bad" sh install.sh; then
+            echo "::error::install.sh succeeded for a release that does not exist"; exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/bad/bin/aws-use"
+
   # The single context branch protection requires. Which jobs gate a merge is then this
   # file's business rather than a Terraform change — `needs:` is the list.
   #
@@ -63,7 +87,7 @@ jobs:
   # fails, and a skipped check reports SUCCESS to branch protection.
   ci-required:
     if: always()
-    needs: [lint, test, shell]
+    needs: [lint, test, shell, install-script]
     runs-on: ubuntu-latest
     steps:
       - name: Verify every required job succeeded
