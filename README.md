@@ -22,6 +22,12 @@ $ aws-use dnbg admin
 brew install dbaggott/tap/aws-use
 ```
 
+On Linux, or macOS without Homebrew:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
+```
+
 Then add the shell hook to `~/.zshrc` or `~/.bashrc` (required — it's what lets `aws-use` set `AWS_PROFILE`):
 
 ```sh
@@ -31,16 +37,15 @@ eval "$(aws-use shellenv)"
 Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet? Run `aws configure sso` once per portal.
 
 <details>
-<summary>Other install methods</summary>
+<summary>Install script options</summary>
+
+`install.sh` verifies the release checksum and installs to `~/.local/bin`; pipe to `sudo sh` for `/usr/local/bin`. Set `AWS_USE_VERSION` to pin a release, or `PREFIX` to install to `$PREFIX/bin`, on the `sh` side of the pipe:
 
 ```sh
-go install github.com/dbaggott/aws-use@latest
+curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.5 sh
 ```
 
-```sh
-git clone https://github.com/dbaggott/aws-use.git && cd aws-use
-make install                        # ~/.local/bin; or PREFIX=/usr/local
-```
+Only Homebrew installs shell completions. To install by hand, download `aws-use_<os>_<arch>.tar.gz` from the [releases page](https://github.com/dbaggott/aws-use/releases) and put `aws-use` on your `PATH`.
 </details>
 
 ## Commands
@@ -77,12 +82,15 @@ aws-use console --print                                 # print the link instead
 <details>
 <summary>Development</summary>
 
+Needs Go 1.25+.
+
 ```sh
 source dev.sh    # build from the checkout and load the hook + completion into this shell
 make test        # go test -race -cover
 make lint        # golangci-lint + gofmt
-make shellcheck  # lint the shell hook + test harness
+make shellcheck  # lint the shell hook, install.sh + test harness
 make shelltest   # run the hook under bash 3.2 and zsh
+make install     # install the checkout's build to ~/.local/bin; or PREFIX=/usr/local
 ```
 
 **Releasing:** bump `VERSION` and merge to `main`. CI tags `v<VERSION>`, publishes the GitHub Release and updates the Homebrew formula.
