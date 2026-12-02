@@ -9,13 +9,13 @@ $ aws-use acme prod admin
 
 ## Why aws-use?
 
-`aws-use` is a small Go binary that gets out of the way:
-
-* **Type what you mean:** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately.
-* **No config sprawl:** Discovers your accounts and roles on the fly, and only writes a profile to `~/.aws/config` the first time you use it.
-* **Plain AWS profiles:** Sets `AWS_PROFILE` to a standard SSO profile and shares the `aws sso login` token cache. The AWS CLI, Terraform, and SDKs just work.
+* **No profiles to write:** Every account and role you can assume is discovered from your SSO login. A profile is written to `~/.aws/config` only the first time you use it.
+* **Type what you mean:** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately; otherwise you pick from the matches.
+* **Logs in for you:** Switching renews your session silently, and opens the browser only when it has to. It shares the `aws sso login` token cache.
 * **All your orgs in one place:** Work, client, and personal SSO sessions live in one list.
-* **No portal URLs to remember:** Run `aws-use console` to open the AWS console for any account/role, even without switching your shell.
+* **Plain AWS profiles:** Sets `AWS_PROFILE` to a standard SSO profile, so the AWS CLI, Terraform, and SDKs just work.
+* **Console in one command:** `aws-use console` opens the AWS console for any account/role, even without switching your shell.
+* **One small binary:** A single Go executable with no runtime to install.
 
 ## Install
 
@@ -37,7 +37,7 @@ Both end by printing the shell hook to add to `~/.zshrc` or `~/.bashrc`. It's re
 eval "$(aws-use shellenv)"
 ```
 
-Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet? Run `aws configure sso` once per portal.
+Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet? Run `aws configure sso` once per portal, and give it a session name: leaving the name blank writes the legacy format, which `aws-use` can't read.
 
 <details>
 <summary>Install script options</summary>
