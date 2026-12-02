@@ -73,17 +73,22 @@ main() {
 	install -m 0755 "$tmp/aws-use" "$bindir/aws-use"
 	echo "Installed aws-use $("$bindir/aws-use" version) to $bindir/aws-use"
 
-	case ":$PATH:" in
-	*":$bindir:"*) ;;
-	*) echo "Note: $bindir is not on your PATH; add it in your shell startup file." ;;
+	# $SHELL is the login shell, not this sh, so it names the file the user edits.
+	case "${SHELL##*/}" in
+	zsh) rc="$HOME/.zshrc" ;;
+	bash) rc="$HOME/.bashrc" ;;
+	*) rc="your bash or zsh startup file (the hook supports bash and zsh)" ;;
 	esac
 
-	cat <<'EOF'
-
-Next, add the shell hook to ~/.zshrc or ~/.bashrc, then restart your shell:
-
-  eval "$(aws-use shellenv)"
-EOF
+	echo
+	echo "Finish by adding to $rc, then restarting your shell:"
+	echo
+	case ":$PATH:" in
+	*":$bindir:"*) ;;
+	*) echo "  export PATH=\"$bindir:\$PATH\"" ;;
+	esac
+	# shellcheck disable=SC2016 # printed literally for the user's rc file
+	echo '  eval "$(aws-use shellenv)"'
 }
 
 main
