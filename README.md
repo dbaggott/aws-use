@@ -1,189 +1,92 @@
 # aws-use
 
-Switch AWS IAM Identity Center (SSO) accounts and roles fast — across **multiple
-SSO sessions** (e.g. work and personal). `aws-use` discovers every account/role
-you can assume, lets you pick one, manages the `~/.aws/config` profile for it,
-and sets `AWS_PROFILE` in your current shell.
+Switch AWS IAM Identity Center (SSO) accounts and roles in your shell, across every SSO session you have.
 
 ```
-$ aws-use                       # pick interactively; sets AWS_PROFILE
-* dnbg    dnbg-operations   224850139999   AdministratorAccess  (expires in 8h)
-
-$ aws-use dnbg admin            # filter words jump straight to a match
+$ aws-use dnbg admin
 * dnbg    dnbg-management   626716204703   AdministratorAccess  (expires in 8h)
-
-$ aws-use ls                    # everything you can assume; * marks the active one
-  SESSION   ACCOUNT           ACCOUNT ID     ROLE
-  dnbg      dnbg-management    626716204703   AdministratorAccess
-* dnbg      dnbg-operations   224850139999   AdministratorAccess  (expires in 8h)
-  work      acme-prod         111111111111   ReadOnlyAccess
-
-$ aws-use current               # the active profile, same row format
-* dnbg    dnbg-operations   224850139999   AdministratorAccess  (expires in 8h)
-
-$ aws-use console               # open the AWS console for the account/role you're on
-  dnbg    dnbg-operations   224850139999   AdministratorAccess
-opening https://dnbg.awsapps.com/start/#/console?account_id=224850139999&role_name=AdministratorAccess
 ```
 
-It's a self-contained Go binary — no `aws` CLI or `jq` dependency. Discovery
-calls `sso:ListAccounts` / `sso:ListAccountRoles` with your cached SSO token, so
-you never pre-create profiles by hand. For the account/role you pick, `aws-use`
-ensures an SSO-backed `[profile …]` block exists in `~/.aws/config` (so it
-auto-refreshes and works with Terraform) and then sets `AWS_PROFILE`. It
-*selects* the account/role — it doesn't assume the role or fetch credentials
-itself; your AWS CLI, SDKs, and Terraform resolve those from the profile on
-demand. Login uses
-the authorization-code + PKCE flow (like `aws sso login`) and writes the **same**
-`~/.aws/sso/cache` token the AWS CLI uses, so a session you log in here is reused
-everywhere — and the refresh token means it renews silently until the session
-lapses, rather than re-prompting the browser. (Set `AWS_USE_DEVICE_AUTH=1` for
-the device-authorization flow instead, for headless/remote shells with no local
-browser.)
+## Why aws-use?
 
-Setting `AWS_PROFILE` in your shell is why the shell hook is required: only code
-running *in* your shell can change its environment, so the hook `eval`s the
-export `aws-use` prints (the same reason `aws sso login` alone can't switch you).
-
-## Opening the console
-
-```sh
-aws-use console                     # the account/role you're currently on
-aws-use console prod                # a different one, without changing your shell
-aws-use console --region us-west-2  # land on that region's console home
-aws-use console -d https://console.aws.amazon.com/s3/home
-aws-use console --print             # print the link (bookmark it) instead of opening it
-```
-
-`aws-use console` (alias: `aws-use open`) builds an [AWS access portal shortcut
-link](https://docs.aws.amazon.com/singlesignon/latest/userguide/createshortcutlink.html)
-— your session's `sso_start_url` with `/#/console?account_id=…&role_name=…`
-appended — and opens it in your browser. Nothing else is involved: no
-credentials are fetched and no API is called, so with no filter words it's
-purely a `~/.aws/config` lookup and works even when your CLI token has expired.
-The browser signs in with its own portal session, independent of the token in
-`~/.aws/sso/cache`.
-
-Filter words select any other account/role exactly as switching does, and
-`console` never touches `AWS_PROFILE` — opening one account in the browser while
-your shell stays on another is the point.
-
-**On roles that can't be used in the console:** Identity Center doesn't publish
-which permission sets are usable there — the account/role list `aws-use`
-discovers carries no console-access flag, so there's nothing to check up front.
-A role you can't use in the console is rejected by the portal after you land,
-not by `aws-use`. The link is always printed before the browser opens, so you
-can see exactly what was attempted. What `aws-use` *can* catch it does: a
-session whose `sso_start_url` isn't an access portal URL fails immediately, with
-the reason.
-
-## Configuration
-
-`aws-use` reads your existing `[sso-session …]` blocks from `~/.aws/config` —
-multiple SSO orgs simply means multiple blocks, and `aws-use` spans them all. If
-you have none yet, create one per portal with `aws configure sso` (name the
-session, e.g. `dnbg`).
-
-| Setting | Effect |
-|---|---|
-| `~/.aws/config` `[sso-session …]` blocks | The SSO sessions `aws-use` discovers and switches between |
-| `AWS_USE_PROFILE_TEMPLATE` | Generated profile-name template. Default `{account}-{role}`; tokens: `{session}`, `{account}`, `{role}` |
-| `AWS_USE_DEVICE_AUTH` | If set, log in with the device-authorization flow (open the URL on any device) instead of the default local-browser PKCE flow — for headless/remote shells |
+* **No hand-written profiles:** Discovers every account/role you can assume and creates the `~/.aws/config` profile on first use.
+* **Multiple SSO orgs:** Work and personal sessions in one list.
+* **Works with everything:** Sets `AWS_PROFILE` to a normal SSO profile, so the AWS CLI, SDKs and Terraform just work.
+* **Shares your login:** Uses the same token cache as `aws sso login`.
+* **Console in one command:** Open the AWS console for any account/role without switching your shell.
+* **Fast and self-contained:** One small Go binary with no runtime or dependencies to install.
 
 ## Install
 
-Pick one. Both install the latest [release](https://github.com/dbaggott/aws-use/releases); Homebrew also installs shell completions. **After installing, add the shell hook** (below) — the tool can't switch your shell without it.
-
-### Homebrew (recommended on macOS)
-
 ```sh
-brew tap dbaggott/tap
-brew install aws-use
+brew install dbaggott/tap/aws-use
 ```
 
-### Linux (or macOS without Homebrew)
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
-```
-
-It installs to `~/.local/bin`; pipe to `sudo sh` instead to install to
-`/usr/local/bin`. To pin a release or install elsewhere, set `AWS_USE_VERSION`
-or `PREFIX` (installs to `$PREFIX/bin`) on the `sh` side of the pipe:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.5 sh
-```
-
-To do it by hand instead, download `aws-use_<os>_<arch>.tar.gz` from the
-[releases page](https://github.com/dbaggott/aws-use/releases) and put the
-`aws-use` binary on your `PATH`.
-
-### Shell hook (required)
-
-Add to your `~/.zshrc` or `~/.bashrc`:
+Then add the shell hook to `~/.zshrc` or `~/.bashrc` (required — it's what lets `aws-use` set `AWS_PROFILE`):
 
 ```sh
 eval "$(aws-use shellenv)"
 ```
 
-## Usage
+Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet? Run `aws configure sso` once per portal.
 
-```
-aws-use [filter…]
-```
-
-Running `aws-use` with no arguments picks interactively (session → account →
-role). Filter words narrow the list or jump straight to a match — they match
-session, account, and role names, and `aws-use <TAB>` completes session names.
-
-| Command | Effect |
-|---|---|
-| `aws-use [filter…]` | Pick an account/role (filtered by the words) and set `AWS_PROFILE` |
-| `aws-use ls` | List every account/role you can assume; `*` marks the active one + its expiry |
-| `aws-use current` | Show the active profile — account/role and token expiry |
-| `aws-use console [filter…]` | Open the AWS console for an account/role (default: the one you're on). Alias: `aws-use open`. Flags: `--region`, `--destination`, `--print` |
-| `aws-use login [session]` | Authenticate a session. Usually unnecessary: switching logs in automatically, and `ls` offers to log in when needed |
-| `aws-use shellenv` | Print the shell hook (for your rc) |
-
-If a session's token is missing or expired, the switch flow logs you in first
-(browser device-authorization flow).
-
-## Development
-
-Needs Go 1.25+. Build from the checkout and load the hook + completion into your current shell:
+<details>
+<summary>Other install methods</summary>
 
 ```sh
-source dev.sh
+go install github.com/dbaggott/aws-use@latest
 ```
 
-Checks:
+```sh
+git clone https://github.com/dbaggott/aws-use.git && cd aws-use
+make install                        # ~/.local/bin; or PREFIX=/usr/local
+```
+</details>
+
+## Commands
+
+| Command | What it does |
+| :--- | :--- |
+| `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match session, account and role names; a unique match switches immediately. |
+| `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
+| `aws-use current` | Show the active account/role and when its session expires. |
+| `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. Alias: `open`. |
+| `aws-use login [session]` | Log in to a session. Rarely needed: switching logs in when it has to. |
+| `aws-use shellenv` | Print the shell hook. |
 
 ```sh
+aws-use console --region us-west-2                      # land on a region's console home
+aws-use console -d https://console.aws.amazon.com/s3/home
+aws-use console --print                                 # print the link instead of opening it
+```
+
+## Configuration
+
+| Environment variable | Effect |
+| :--- | :--- |
+| `AWS_USE_PROFILE_TEMPLATE` | Name for generated profiles. Default `{account}-{role}`; tokens `{session}`, `{account}`, `{role}`. |
+| `AWS_USE_DEVICE_AUTH` | Log in with a device code instead of a local browser, for headless or remote shells. |
+
+<details>
+<summary>Console caveats</summary>
+
+* Identity Center doesn't say which roles can use the console, so a role that can't is rejected by the portal after the browser opens. The link is printed first so you can see what was tried.
+* The browser uses its own portal sign-in, so `console` with no filter words works even when your CLI session has expired.
+</details>
+
+<details>
+<summary>Development</summary>
+
+```sh
+source dev.sh    # build from the checkout and load the hook + completion into this shell
 make test        # go test -race -cover
 make lint        # golangci-lint + gofmt
-make shellcheck  # lint the shellenv hook, install.sh + test harness
-make shelltest   # exercise the hook under bash 3.2 + zsh
+make shellcheck  # lint the shell hook + test harness
+make shelltest   # run the hook under bash 3.2 and zsh
 ```
 
-To install your checkout's build in place of a release:
-
-```sh
-make install                        # installs to ~/.local/bin
-make install PREFIX=/usr/local      # or elsewhere
-```
-
-## Releasing
-
-Bump `VERSION` and merge to main. CI tags the commit `v<VERSION>`, publishes a
-GitHub Release with cross-compiled binaries, and updates the Homebrew tap formula
-— merging the bump is the whole release.
-
-## Requirements
-
-A configured AWS IAM Identity Center (SSO) session in `~/.aws/config`, and
-`bash` 3.2+ or `zsh` for the shell hook (macOS ships both). No `aws` CLI or `jq`
-required.
+**Releasing:** bump `VERSION` and merge to `main`. CI tags `v<VERSION>`, publishes the GitHub Release and updates the Homebrew formula.
+</details>
 
 ## License
 
