@@ -129,7 +129,7 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		return byRegion[region], nil
 	}
 	acquireToken = func(context.Context, string, string, string) (string, error) { return "token", nil }
-	silentToken = func(context.Context, string, string) (string, sso.TokenSource) { return "token", sso.Cached }
+	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "token", sso.Cached }
 	login = func(_ context.Context, session, _, _ string) (string, error) {
 		t.Errorf("unexpected browser sign-in to %s", session)
 		return "", errors.New("no browser in tests")
@@ -335,7 +335,7 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 	betaAPI.grant("333333333333", "beta-prod", "Admin")
 
 	// acme has a cached token; beta needs the browser.
-	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		if session == "acme" {
 			return "token", sso.Cached
 		}
@@ -389,7 +389,7 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 func TestSyncReportsHowEachSessionSignedIn(t *testing.T) {
 	writeConfig(t, twoPortals)
 	stubAWS(t)
-	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		if session == "acme" {
 			return "token", sso.Cached
 		}
@@ -410,7 +410,7 @@ func TestSyncDeclineCanRemoveThePortal(t *testing.T) {
 		"\n[profile mine]\nsso_session = beta\nsso_account_id = 333333333333\nsso_role_name = Admin\n")
 	acmeAPI, _, _ := stubAWS(t)
 	acmeAPI.grant("111111111111", "acme-prod", "Admin")
-	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		if session == "acme" {
 			return "token", sso.Cached
 		}
@@ -447,7 +447,7 @@ func TestSyncDeclineCanRemoveThePortal(t *testing.T) {
 func TestSyncWithoutATerminalSignsInWithoutAsking(t *testing.T) {
 	writeConfig(t, twoPortals)
 	stubAWS(t)
-	silentToken = func(context.Context, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
+	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
 	ask = func(string, bool) (bool, bool) { return false, false }
 	var signedIn []string
 	login = func(_ context.Context, session, _, _ string) (string, error) {

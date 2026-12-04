@@ -80,7 +80,7 @@ func TestSyncStartURLAddsThePortal(t *testing.T) {
 	acmeAPI.grant("111111111111", "acme-prod", "Admin")
 	seen := prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleName: {""}})
 
-	stderr, err := syncAll(t, "https://acme.awsapps.com/start")
+	stderr, err := syncAll(t, "https://acme.awsapps.com/start/#/")
 	if err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
@@ -125,7 +125,7 @@ func TestSyncStartURLOfAConfiguredSession(t *testing.T) {
 	acmeAPI.grant("111111111111", "acme-prod", "Admin")
 	seen := prompts(t, map[string][]string{})
 
-	if stderr, err := syncAll(t, "https://acme.awsapps.com/start/"); err != nil {
+	if stderr, err := syncAll(t, "HTTPS://Acme.awsapps.com/start/#/"); err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
 	if len(*seen) != 0 {
@@ -189,9 +189,9 @@ func TestPortalRegion(t *testing.T) {
 	if validateRegion("") == nil {
 		t.Error("an empty region was accepted")
 	}
-	for _, bad := range []string{"http://acme.awsapps.com/start", "acme.awsapps.com", "https://"} {
-		if validateStartURL(bad) == nil {
-			t.Errorf("start URL %q was accepted", bad)
+	for _, bad := range []string{"-dev", ".dev", "my dev", ""} {
+		if validateSessionName(bad, nil) == nil {
+			t.Errorf("session name %q was accepted", bad)
 		}
 	}
 }
@@ -302,7 +302,7 @@ func TestConsoleOnTheActiveProfileNeverSyncs(t *testing.T) {
 		"\n[profile beta-prod-Admin]\nsso_session = beta\nsso_account_id = 333333333333\nsso_role_name = Admin\nregion = us-west-2\naws_use_managed = true\naws_use_account_name = beta-prod\n")
 	_, _, tr := stubAWS(t)
 	seen := prompts(t, map[string][]string{})
-	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		t.Errorf("signed in to %s", session)
 		return "", sso.NoToken
 	}
@@ -322,7 +322,7 @@ func TestFirstUseSyncScope(t *testing.T) {
 		_, _, tr := unsyncedPortals(t)
 		prompts(t, map[string][]string{})
 		tr.listAccounts = 0
-		silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+		silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 			t.Errorf("signed in to %s", session)
 			return "", sso.NoToken
 		}
@@ -367,7 +367,7 @@ func TestFirstUseSyncScope(t *testing.T) {
 // its portal when asked.
 func declineBeta(t *testing.T) *[]string {
 	t.Helper()
-	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		if session == "beta" {
 			return "", sso.NoToken
 		}
@@ -413,7 +413,7 @@ func TestDeclinedFirstUseSync(t *testing.T) {
 // declined; any other question fails the test.
 func declineNewPortal(t *testing.T) *[]string {
 	t.Helper()
-	silentToken = func(context.Context, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
+	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
 	return answers(t, map[string]bool{"acme: sign-in needed": false})
 }
 

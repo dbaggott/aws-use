@@ -67,7 +67,7 @@ func runSync(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(args) == 1 && strings.HasPrefix(args[0], "https://") {
+	if len(args) == 1 && strings.HasPrefix(strings.ToLower(args[0]), "https://") {
 		_, err := syncStartURL(ctx, sessions, args[0])
 		return err
 	}
@@ -226,7 +226,7 @@ var (
 // to ask on. A declined sign-in returns errDeclined, so a dead portal doesn't
 // hold up the rest of the sync.
 func signIn(ctx context.Context, s awsconfig.SSOSession) (token, how string, err error) {
-	switch tok, src := silentToken(ctx, s.Name, s.Region); src {
+	switch tok, src := silentToken(ctx, s.Name, s.StartURL, s.Region); src {
 	case sso.Cached:
 		return tok, "signed in (cached token)", nil
 	case sso.Refreshed:

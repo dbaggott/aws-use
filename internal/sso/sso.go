@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -133,7 +134,7 @@ func writeToken(sessionName string, t cachedToken) error {
 // token, else a silent refresh with the cached refresh token, else an
 // interactive login.
 func AcquireToken(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	if tok, src := SilentToken(ctx, sessionName, region); src != NoToken {
+	if tok, src := SilentToken(ctx, sessionName, startURL, region); src != NoToken {
 		return tok, nil
 	}
 	return Login(ctx, sessionName, startURL, region)
@@ -150,7 +151,12 @@ const (
 
 // SilentToken returns a usable access token for a session without a browser:
 // a still-valid cached token, else a refresh with the cached refresh token.
-func SilentToken(ctx context.Context, sessionName, region string) (string, TokenSource) {
+// The cache is keyed by session name alone, so a cached token for another
+// start URL, left by a portal that once had the session's name, is not used.
+func SilentToken(ctx context.Context, sessionName, startURL, region string) (string, TokenSource) {
+	if t, ok := loadToken(sessionName); ok && t.StartURL != "" && !SameStartURL(t.StartURL, startURL) {
+		return "", NoToken
+	}
 	if tok, ok := ValidToken(sessionName); ok {
 		return tok, Cached
 	}
@@ -572,4 +578,28 @@ func randURLToken(n int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// NormalizeStartURL returns an access portal's start URL in the form aws-use
+// writes and compares: https, a lowercase host, and no query, fragment or
+// trailing slash, so the URL copied from a portal's address bar
+// (https://acme.awsapps.com/start/#/) is the portal's start URL.
+func NormalizeStartURL(s string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil {
+		return "", fmt.Errorf("%q is not a start URL (expected something like https://acme.awsapps.com/start)", s)
+	}
+	n := url.URL{Scheme: "https", Host: strings.ToLower(u.Host), Path: strings.TrimRight(u.Path, "/")}
+	return n.String(), nil
+}
+
+// SameStartURL reports whether two start URLs name the same portal, comparing
+// their NormalizeStartURL forms.
+func SameStartURL(a, b string) bool {
+	na, errA := NormalizeStartURL(a)
+	nb, errB := NormalizeStartURL(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return na == nb
 }

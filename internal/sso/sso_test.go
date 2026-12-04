@@ -1,6 +1,7 @@
 package sso
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,5 +179,46 @@ func TestClientConfigRejectsNonRegions(t *testing.T) {
 		if _, err := clientConfig(bad); err == nil {
 			t.Errorf("clientConfig(%q) = nil error", bad)
 		}
+	}
+}
+
+func TestSilentTokenIgnoresAnotherPortalsToken(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := writeToken("acme", cachedToken{
+		StartURL:    "https://acme.awsapps.com/start",
+		Region:      "us-east-1",
+		AccessToken: "abc123",
+		ExpiresAt:   time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if tok, src := SilentToken(ctx, "acme", "https://ACME.awsapps.com/start/#/", "us-east-1"); src != Cached || tok != "abc123" {
+		t.Errorf("same portal: %q, %v", tok, src)
+	}
+	if tok, src := SilentToken(ctx, "acme", "https://d-123.portal.us-east-1.app.aws/start", "us-east-1"); src != NoToken || tok != "" {
+		t.Errorf("another portal's token was used: %q, %v", tok, src)
+	}
+}
+
+func TestNormalizeStartURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://acme.awsapps.com/start":            "https://acme.awsapps.com/start",
+		" HTTPS://Acme.AwsApps.com/start/#/ ":       "https://acme.awsapps.com/start",
+		"https://acme.awsapps.com/start?x=1":        "https://acme.awsapps.com/start",
+		"https://d-1.portal.us-east-2.app.aws/":     "https://d-1.portal.us-east-2.app.aws",
+		"https://d-1.portal.us-east-2.app.aws:443/": "https://d-1.portal.us-east-2.app.aws:443",
+	} {
+		if got, err := NormalizeStartURL(in); err != nil || got != want {
+			t.Errorf("NormalizeStartURL(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"http://acme.awsapps.com/start", "acme.awsapps.com", "https://", "https://u:p@acme.awsapps.com/start"} {
+		if _, err := NormalizeStartURL(bad); err == nil {
+			t.Errorf("NormalizeStartURL(%q) accepted", bad)
+		}
+	}
+	if !SameStartURL("https://acme.awsapps.com/start/", "https://acme.awsapps.com/start#/") || SameStartURL("https://acme.awsapps.com/start", "https://beta.awsapps.com/start") {
+		t.Error("SameStartURL")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/region"
+	"github.com/dbaggott/aws-use/internal/sso"
 )
 
 // noPortals is the error when no [sso-session] block is configured and none
@@ -81,19 +82,19 @@ func ensureSynced(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSes
 // syncs the new session, which writes its [sso-session] block only with a
 // successful sync. It returns the session's name.
 func syncStartURL(ctx context.Context, sessions []awsconfig.SSOSession, startURL string) (string, error) {
-	startURL = strings.TrimSpace(startURL)
-	if err := validateStartURL(startURL); err != nil {
+	startURL, err := sso.NormalizeStartURL(startURL)
+	if err != nil {
 		return "", err
 	}
 	for _, s := range sessions {
-		if sameStartURL(s.StartURL, startURL) {
+		if sso.SameStartURL(s.StartURL, startURL) {
 			return s.Name, syncSessions(ctx, []awsconfig.SSOSession{s})
 		}
 	}
 	if !interactive() {
 		return "", fmt.Errorf("adding the portal %s asks for its SSO region and a session name, so run `aws-use sync %s` in a terminal", startURL, startURL)
 	}
-	u, _ := url.Parse(startURL) // validateStartURL parsed it
+	u, _ := url.Parse(startURL) // NormalizeStartURL built it
 	reg, err := askText("SSO region", portalRegion(u), "us-east-1", validateRegion)
 	if err != nil {
 		return "", err
@@ -117,19 +118,9 @@ var askText = func(title, value, placeholder string, validate func(string) error
 	return strings.TrimSpace(value), nil
 }
 
-// validateStartURL accepts an https URL with a host: the form of every access
-// portal's start URL.
 func validateStartURL(s string) error {
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return fmt.Errorf("%q is not a start URL (expected something like https://acme.awsapps.com/start)", s)
-	}
-	return nil
-}
-
-// sameStartURL compares two start URLs, ignoring a trailing slash.
-func sameStartURL(a, b string) bool {
-	return strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
+	_, err := sso.NormalizeStartURL(s)
+	return err
 }
 
 // portalHostRe is the host of a start URL that names its region:
@@ -160,14 +151,14 @@ func sessionName(u *url.URL) string {
 }
 
 // sessionNameRe is a session name that is safe in a profile name, where the
-// default AWS_USE_PROFILE_TEMPLATE puts it.
-var sessionNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+// default AWS_USE_PROFILE_TEMPLATE puts it, and that can't be read as a flag.
+var sessionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // validateSessionName accepts a name no configured session has, ignoring case,
 // as sessions are matched.
 func validateSessionName(name string, sessions []awsconfig.SSOSession) error {
 	if !sessionNameRe.MatchString(name) {
-		return errors.New("use letters, digits, '.', '_' and '-'")
+		return errors.New("start with a letter or digit, and use only letters, digits, '.', '_' and '-'")
 	}
 	for _, s := range sessions {
 		if strings.EqualFold(s.Name, name) {
