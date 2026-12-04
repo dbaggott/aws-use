@@ -116,6 +116,12 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 	byRegion := map[string]*stubSSO{"us-east-1": acmeAPI, "us-west-2": betaAPI}
 
 	oldClient, oldToken, oldSilent, oldLogin, oldAsk := newSSOClient, acquireToken, silentToken, login, ask
+	oldInteractive, oldAskText := interactive, askText
+	interactive = func() bool { return false }
+	askText = func(title, _, _ string, _ func(string) error) (string, error) {
+		t.Errorf("unexpected prompt %q", title)
+		return "", errors.New("no prompts in tests")
+	}
 	newSSOClient = func(region string) (sso.Client, error) {
 		tr.mu.Lock()
 		tr.clients++
@@ -123,7 +129,7 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		return byRegion[region], nil
 	}
 	acquireToken = func(context.Context, string, string, string) (string, error) { return "token", nil }
-	silentToken = func(context.Context, string, string) (string, sso.TokenSource) { return "token", sso.Cached }
+	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "token", sso.Cached }
 	login = func(_ context.Context, session, _, _ string) (string, error) {
 		t.Errorf("unexpected browser sign-in to %s", session)
 		return "", errors.New("no browser in tests")
@@ -134,6 +140,7 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 	}
 	t.Cleanup(func() {
 		newSSOClient, acquireToken, silentToken, login, ask = oldClient, oldToken, oldSilent, oldLogin, oldAsk
+		interactive, askText = oldInteractive, oldAskText
 	})
 	return acmeAPI, betaAPI, tr
 }
@@ -328,7 +335,7 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 	betaAPI.grant("333333333333", "beta-prod", "Admin")
 
 	// acme has a cached token; beta needs the browser.
-	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		if session == "acme" {
 			return "token", sso.Cached
 		}
@@ -382,7 +389,7 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 func TestSyncReportsHowEachSessionSignedIn(t *testing.T) {
 	writeConfig(t, twoPortals)
 	stubAWS(t)
-	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		if session == "acme" {
 			return "token", sso.Cached
 		}
@@ -403,7 +410,7 @@ func TestSyncDeclineCanRemoveThePortal(t *testing.T) {
 		"\n[profile mine]\nsso_session = beta\nsso_account_id = 333333333333\nsso_role_name = Admin\n")
 	acmeAPI, _, _ := stubAWS(t)
 	acmeAPI.grant("111111111111", "acme-prod", "Admin")
-	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		if session == "acme" {
 			return "token", sso.Cached
 		}
@@ -440,7 +447,7 @@ func TestSyncDeclineCanRemoveThePortal(t *testing.T) {
 func TestSyncWithoutATerminalSignsInWithoutAsking(t *testing.T) {
 	writeConfig(t, twoPortals)
 	stubAWS(t)
-	silentToken = func(context.Context, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
+	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
 	ask = func(string, bool) (bool, bool) { return false, false }
 	var signedIn []string
 	login = func(_ context.Context, session, _, _ string) (string, error) {
@@ -508,8 +515,8 @@ func TestSyncArguments(t *testing.T) {
 	}
 
 	_, err := syncAll(t, "https://new.awsapps.com/start")
-	if err == nil || !strings.Contains(err.Error(), "by hand or with `aws configure sso`") {
-		t.Errorf("start URL: err = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "in a terminal") {
+		t.Errorf("new start URL without a terminal: err = %v", err)
 	}
 
 	_, err = syncAll(t, "nope")
@@ -625,14 +632,14 @@ func TestLocalReadsMakeNoSSOCalls(t *testing.T) {
 		t.Errorf("switch: %q, %v", out, err)
 	}
 	t.Setenv("AWS_PROFILE", "acme-prod-ReadOnly")
-	if _, _, err := capture(t, runLs); err != nil {
+	if _, _, err := capture(t, ls); err != nil {
 		t.Errorf("ls: %v", err)
 	}
 	if _, _, err := capture(t, runCurrent); err != nil {
 		t.Errorf("current: %v", err)
 	}
 	out, _, err = capture(t, func() error {
-		return runConsole([]string{"beta", "prod"}, consoleOpts{printOnly: true})
+		return runConsole(context.Background(), []string{"beta", "prod"}, consoleOpts{printOnly: true})
 	})
 	if err != nil || !strings.Contains(out, "333333333333") {
 		t.Errorf("console: %q, %v", out, err)
@@ -646,7 +653,7 @@ func TestLocalReadsMakeNoSSOCalls(t *testing.T) {
 
 func TestLsWithoutAToken(t *testing.T) {
 	syncedPortals(t)
-	out, stderr, err := capture(t, runLs)
+	out, stderr, err := capture(t, ls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -682,7 +689,7 @@ func TestTemplateChangeWaitsForSync(t *testing.T) {
 	}
 
 	t.Setenv("AWS_PROFILE", "acme-prod-ReadOnly")
-	out, _, _ = capture(t, runLs)
+	out, _, _ = capture(t, ls)
 	if !strings.Contains(out, "* acme") {
 		t.Errorf("ls marked no active row:\n%s", out)
 	}
@@ -711,7 +718,7 @@ func TestUnsyncedSession(t *testing.T) {
 		t.Errorf("switch onto acme: %q, %q, %v", out, stderr, err)
 	}
 
-	out, stderr, err = capture(t, runLs)
+	out, stderr, err = capture(t, ls)
 	if err == nil {
 		t.Error("ls should exit non-zero with an unsynced session")
 	}
@@ -722,3 +729,5 @@ func TestUnsyncedSession(t *testing.T) {
 		t.Errorf("ls stderr doesn't name beta:\n%s", stderr)
 	}
 }
+
+func ls() error { return runLs(context.Background()) }

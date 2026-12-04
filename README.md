@@ -9,7 +9,7 @@ $ aws-use acme prod admin
 
 ## Why aws-use?
 
-* **No profiles to write:** Every account and role you can assume is discovered from your SSO login. A profile is written to `~/.aws/config` only the first time you use it.
+* **No profiles to write:** Every account and role you can assume is discovered from your SSO login, and `aws-use sync` writes a profile to `~/.aws/config` for each of them.
 * **Type what you mean:** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately; otherwise the picker opens with your words already typed, and narrows as you keep typing.
 * **Logs in for you:** Switching renews your session silently, and opens the browser only when it has to. It shares the `aws sso login` token cache.
 * **All your orgs in one place:** Work, client, and personal SSO sessions live in one list.
@@ -37,7 +37,7 @@ Both end by printing the shell hook to add to `~/.zshrc` or `~/.bashrc`. It's re
 eval "$(aws-use shellenv)"
 ```
 
-Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet? Run `aws configure sso` once per portal, and give it a session name: leaving the name blank writes the legacy format, which `aws-use` can't read.
+The first time you run `aws-use`, it asks for your AWS access portal's start URL, its SSO region and a name for the portal's session, signs you in, and syncs every account and role you can assume. To add another portal later, run `aws-use sync <start-url>`; run `aws-use sync` when your access changes.
 
 <details>
 <summary>Install script options</summary>
@@ -58,11 +58,10 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 | Command | What it does |
 | :--- | :--- |
 | `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match account names, IDs and roles anywhere, ignoring case, or abbreviate them (`prd` for `production`); a word equal to a session name picks that session. A unique match switches immediately, and so does a unique exact one (`acme` over `acme-production`); an abbreviation always opens the picker to confirm. |
-| `aws-use sync [session]` | Discover every account/role your sessions can assume and write a profile for each to `~/.aws/config`, adding, renaming and removing only the profiles it manages (`aws_use_managed = true`). A profile you wrote yourself is left alone unless it has exactly the name `sync` computes for a role, which `sync` then takes over. Switching, `ls` and `current` read those profiles, so run it again when your access changes. With a session name, syncs only that session. |
+| `aws-use sync [session\|start-url]` | Discover every account/role your sessions can assume and write a profile for each to `~/.aws/config`, adding, renaming and removing only the profiles it manages (`aws_use_managed = true`). A profile you wrote yourself is left alone unless it has exactly the name `sync` computes for a role, which `sync` then takes over. Switching, `ls` and `current` read those profiles, so run it again when your access changes. With a session name, syncs only that session. With a start URL, adds that portal: it asks for the portal's SSO region and a session name, and writes the session to `~/.aws/config` together with its profiles. |
 | `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. Alias: `open`. |
-| `aws-use login [session]` | Log in to a session. Rarely needed: switching logs in when it has to. |
 | `aws-use shellenv` | Print the shell hook. |
 
 ```sh

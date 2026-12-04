@@ -49,7 +49,9 @@ like "prd" works too, though an abbreviation always opens the picker to confirm.
 "aws-use sync" discovers everything your SSO sessions can assume and writes a
 ~/.aws/config profile for each account/role, so the switch, "ls" and "current"
 read that local catalog instead of asking AWS; run "aws-use sync" again when
-your access changes. aws-use *selects* the account/role by setting AWS_PROFILE
+your access changes. With no portal set up yet, the first run asks for your
+AWS access portal's start URL and adds it; "aws-use sync <start-url>" adds
+another. aws-use *selects* the account/role by setting AWS_PROFILE
 to its SSO-backed profile — it does not assume the role or
 fetch credentials itself; your AWS CLI, SDKs, and Terraform resolve those from
 the profile on demand (signing you in automatically when the token has expired).
@@ -75,10 +77,7 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 	// never run by hand — hide it so it doesn't clutter help or tab-completion.
 	root.CompletionOptions.HiddenDefaultCmd = true
 
-	root.AddGroup(
-		&cobra.Group{ID: "core", Title: "Commands:"},
-		&cobra.Group{ID: "auth", Title: "Authentication:"},
-	)
+	root.AddGroup(&cobra.Group{ID: "core", Title: "Commands:"})
 
 	root.AddCommand(
 		// Internal: the shell hook invokes this as `aws-use use …`. Hidden — you
@@ -95,7 +94,7 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 			Short:   "List every account/role you can assume",
 			GroupID: "core",
 			Args:    cobra.NoArgs,
-			RunE:    func(cmd *cobra.Command, args []string) error { return runLs() },
+			RunE:    func(cmd *cobra.Command, args []string) error { return runLs(cmd.Context()) },
 		},
 		newSyncCmd(),
 		&cobra.Command{
@@ -106,26 +105,14 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 			RunE:    func(cmd *cobra.Command, args []string) error { return runCurrent() },
 		},
 		newConsoleCmd(),
-		&cobra.Command{
-			Use:   "login [session]",
-			Short: "Authenticate an SSO session (usually automatic)",
-			Long: `Refresh the browser sign-in for an SSO session.
-
-You rarely need this: switching and "sync" log in automatically. It's mainly for
-pre-authenticating or scripting.`,
-			GroupID: "auth",
-			Args:    cobra.MaximumNArgs(1),
-			RunE:    func(cmd *cobra.Command, args []string) error { return runLogin(cmd.Context(), args) },
-		},
 		// Hidden from help/completion (still runnable): setup you do once, and the
 		// hook is already documented in the long description, README, and caveats.
 		&cobra.Command{
-			Use:     "shellenv",
-			Short:   "Print the shell hook to add to your shell rc",
-			Hidden:  true,
-			GroupID: "auth",
-			Args:    cobra.NoArgs,
-			RunE:    func(cmd *cobra.Command, args []string) error { fmt.Print(shellHook()); return nil },
+			Use:    "shellenv",
+			Short:  "Print the shell hook to add to your shell rc",
+			Hidden: true,
+			Args:   cobra.NoArgs,
+			RunE:   func(cmd *cobra.Command, args []string) error { fmt.Print(shellHook()); return nil },
 		},
 		// Hidden from help/completion (still runnable): the --version flag covers it.
 		&cobra.Command{
@@ -143,15 +130,15 @@ pre-authenticating or scripting.`,
 // token, and prints `export AWS_PROFILE=...` to stdout (everything else goes to
 // stderr so the shell hook can eval stdout cleanly).
 func runUse(ctx context.Context, query []string) error {
-	sessions, err := awsconfig.SSOSessions()
+	sessions, err := portals(ctx)
 	if err != nil {
 		return err
 	}
 	if len(sessions) == 0 {
-		return fmt.Errorf("no [sso-session] blocks in %s — run `aws configure sso` first", awsconfig.Path())
+		return errNoPortalAdded
 	}
 
-	session, p, err := resolveRole(sessions, query)
+	session, p, err := resolveRole(ctx, sessions, query)
 	if err != nil {
 		return err
 	}
@@ -186,17 +173,17 @@ func runUse(ctx context.Context, query []string) error {
 var acquireToken = sso.AcquireToken
 
 // resolveRole picks the single (session, catalog profile) a command targets: it
-// resolves the session, reads the session's account/roles from the catalog,
-// ranks them by the remaining query words, and prompts unless they name one role
-// outright. Shared by the switch and by `console`, so both match, rank and
+// resolves the session, syncs it if it never has been (ensureSynced), reads the
+// session's account/roles from the catalog, ranks them by the remaining query
+// words, and prompts unless they name one role outright. Shared by the switch and by `console`, so both match, rank and
 // prompt identically.
-func resolveRole(sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
+func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
 	session, terms, err := resolveSession(sessions, query)
 	if err != nil {
 		return session, awsconfig.Profile{}, err
 	}
-	if session.Synced == "" {
-		return session, awsconfig.Profile{}, notSynced(session)
+	if session, err = ensureSynced(ctx, session); err != nil {
+		return session, awsconfig.Profile{}, err
 	}
 
 	roles, err := catalog(session.Name)
@@ -262,22 +249,44 @@ func currentFirst(roles []awsconfig.Profile) {
 	}
 }
 
-// runLs lists the catalog of every synced session. A session never synced is
-// named on stderr and left out, and makes `ls` exit non-zero.
-func runLs() error {
-	sessions, err := awsconfig.SSOSessions()
+// runLs lists the catalog of every synced session, first syncing, in one sync,
+// the sessions never synced. A session whose sync fails is left out and makes
+// `ls` exit non-zero; one whose sign-in is declined is left out too. Without a
+// terminal it syncs nothing: a session never synced is named on stderr, left
+// out, and makes `ls` exit non-zero.
+func runLs(ctx context.Context) error {
+	sessions, err := portals(ctx)
 	if err != nil {
 		return err
 	}
-	synced := map[string]bool{}
-	var unsynced []string
+	var unsynced []awsconfig.SSOSession
 	for _, s := range sessions {
 		if s.Synced == "" {
-			unsynced = append(unsynced, s.Name)
-			fmt.Fprintf(os.Stderr, "%s: not synced (run `aws-use sync %s`)\n", s.Name, s.Name)
-			continue
+			unsynced = append(unsynced, s)
 		}
-		synced[s.Name] = true
+	}
+	var failed error
+	switch {
+	case len(unsynced) == 0:
+	case interactive():
+		// The sync reports each session's outcome on stderr.
+		failed = syncSessions(ctx, unsynced)
+		if sessions, err = awsconfig.SSOSessions(); err != nil {
+			return err
+		}
+	default:
+		names := make([]string, len(unsynced))
+		for i, s := range unsynced {
+			names[i] = s.Name
+			fmt.Fprintf(os.Stderr, "%s: not synced (run `aws-use sync %s`)\n", s.Name, s.Name)
+		}
+		failed = fmt.Errorf("left out sessions never synced: %s", strings.Join(names, ", "))
+	}
+	synced := map[string]bool{}
+	for _, s := range sessions {
+		if s.Synced != "" {
+			synced[s.Name] = true
+		}
 	}
 
 	all, err := awsconfig.ManagedProfiles()
@@ -298,29 +307,7 @@ func runLs() error {
 	for _, r := range rows {
 		fmt.Print(rowLine(active != "" && r.Name == active, r.SSOSession, r.AccountName, r.AccountID, r.RoleName))
 	}
-	if len(unsynced) > 0 {
-		return fmt.Errorf("left out sessions never synced: %s", strings.Join(unsynced, ", "))
-	}
-	return nil
-}
-
-func runLogin(ctx context.Context, args []string) error {
-	sessions, err := awsconfig.SSOSessions()
-	if err != nil {
-		return err
-	}
-	if len(sessions) == 0 {
-		return fmt.Errorf("no [sso-session] blocks in %s", awsconfig.Path())
-	}
-	session, _, err := resolveSession(sessions, args)
-	if err != nil {
-		return err
-	}
-	if _, err := sso.Login(ctx, session.Name, session.StartURL, session.Region); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "✓ logged in to %s\n", session.Name)
-	return nil
+	return failed
 }
 
 func runCurrent() error {

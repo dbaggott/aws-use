@@ -48,6 +48,8 @@ check "passthrough (console)" "PASSTHROUGH: console prod" "$(aws-use console pro
 check "passthrough (open)" "PASSTHROUGH: open --print" "$(aws-use open --print)"
 unset AWS_PROFILE; aws-use >/dev/null 2>&1; check "bare switch" "switched-interactive" "${AWS_PROFILE:-}"
 unset AWS_PROFILE; aws-use dnbg admin >/dev/null 2>&1; check "query switch" "switched-dnbg" "${AWS_PROFILE:-}"
+# `login` is no longer a command, so the hook runs it as a switch filter word.
+unset AWS_PROFILE; aws-use login >/dev/null 2>&1; check "login is a filter word" "switched-login" "${AWS_PROFILE:-}"
 unset AWS_PROFILE; aws-use use foo >/dev/null 2>&1; check "explicit use (stripped)" "switched-foo" "${AWS_PROFILE:-}"
 
 # The hook embeds the binary's own path, so a path with shell syntax in it

@@ -2,6 +2,7 @@ package awsconfig
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,9 @@ import (
 type SessionRoles struct {
 	Session  SSOSession
 	Profiles []Profile
+	// Add has Reconcile write the session's [sso-session] block from Session,
+	// for a portal being added. No block of that name, in any case, may exist.
+	Add bool
 }
 
 // Diff is what a reconcile changed in one session's managed profiles.
@@ -58,7 +62,9 @@ type Result struct {
 
 // Reconcile makes the managed profiles of every session in want match its
 // desired set, in one load-modify-write of the config file, and stamps each of
-// those sessions' [sso-session] blocks with aws_use_synced = now. It deletes
+// those sessions' [sso-session] blocks with aws_use_synced = now. It first
+// writes the [sso-session] block of each session marked Add, and fails,
+// writing nothing, if a block of that name is already there. It deletes
 // the [sso-session] block of each session in remove, and with it that
 // session's managed profiles. It:
 //   - adds a profile for each wanted role, taking over an unmarked block that
@@ -76,6 +82,9 @@ type Result struct {
 func Reconcile(want []SessionRoles, remove []string, now time.Time) (Result, error) {
 	f, err := load()
 	if err != nil {
+		return Result{}, err
+	}
+	if err := addSessions(f, want); err != nil {
 		return Result{}, err
 	}
 	res := reconcile(f, want, remove, now)
@@ -107,6 +116,33 @@ func init() {
 var emptyValueRe = regexp.MustCompile(`(?m) = $`)
 
 func profileSection(name string) string { return "profile " + name }
+
+// addSessions writes the [sso-session] block of each session in want marked
+// Add, with the keys `aws configure sso` writes for a session.
+func addSessions(f *ini.File, want []SessionRoles) error {
+	for _, w := range want {
+		if !w.Add {
+			continue
+		}
+		for _, sec := range f.Sections() {
+			if name, ok := strings.CutPrefix(sec.Name(), "sso-session "); ok && strings.EqualFold(strings.TrimSpace(name), w.Session.Name) {
+				return fmt.Errorf("%s already has an [sso-session %s] block", Path(), strings.TrimSpace(name))
+			}
+		}
+		sec, err := f.NewSection("sso-session " + w.Session.Name)
+		if err != nil {
+			return err
+		}
+		for _, kv := range [][2]string{
+			{"sso_start_url", w.Session.StartURL},
+			{"sso_region", w.Session.Region},
+			{"sso_registration_scopes", "sso:account:access"},
+		} {
+			sec.Key(kv[0]).SetValue(kv[1])
+		}
+	}
+	return nil
+}
 
 func reconcile(f *ini.File, want []SessionRoles, remove []string, now time.Time) Result {
 	removed := map[string]bool{}

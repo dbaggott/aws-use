@@ -26,6 +26,10 @@ func newSyncCmd() *cobra.Command {
 without asking AWS.
 
 With no argument every session is synced; name a session to sync only that one.
+Give an access portal's start URL to add that portal: aws-use asks for its SSO
+region and a name for its session, signs in, and writes the session to
+~/.aws/config together with its profiles. A start URL already configured syncs
+that portal's session.
 A sync adds profiles for new roles, renames them when their computed name
 changes (an account rename, or a new AWS_USE_PROFILE_TEMPLATE), and removes the
 ones for roles you no longer have. It changes only the profiles it manages
@@ -33,7 +37,9 @@ ones for roles you no longer have. It changes only the profiles it manages
 profile you wrote yourself is left alone, unless it has exactly the name sync
 computes for a role: then sync sets its SSO keys and manages it from then on.`,
 		Example: `  aws-use sync            sync every session
-  aws-use sync dnbg       sync only the dnbg session`,
+  aws-use sync dnbg       sync only the dnbg session
+  aws-use sync https://acme.awsapps.com/start
+                          add the acme portal`,
 		GroupID:           "core",
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeSession,
@@ -61,17 +67,18 @@ func runSync(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(args) == 1 && strings.HasPrefix(strings.ToLower(args[0]), "https://") {
+		_, err := syncStartURL(ctx, sessions, args[0])
+		return err
+	}
 	if len(sessions) == 0 {
-		return fmt.Errorf("no [sso-session] blocks in %s — run `aws configure sso` first", awsconfig.Path())
+		return noPortals()
 	}
 	if len(args) == 0 {
 		return syncSessions(ctx, sessions)
 	}
 
 	arg := args[0]
-	if strings.HasPrefix(arg, "https://") {
-		return fmt.Errorf("aws-use can't add a portal from its start URL yet: add its [sso-session] block to %s by hand or with `aws configure sso`, then run `aws-use sync <session>`", awsconfig.Path())
-	}
 	for _, s := range sessions {
 		if strings.EqualFold(s.Name, arg) {
 			return syncSessions(ctx, []awsconfig.SSOSession{s})
@@ -100,6 +107,19 @@ var newSSOClient = sso.NewClient
 // sign-in and changes, each skipped role and each failure on stderr, and fails
 // if any session failed.
 func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
+	return syncOrAdd(ctx, sessions, false)
+}
+
+// addPortal syncs a portal not yet in the config, writing its [sso-session]
+// block in the same write as its first successful sync. A declined or failed
+// sign-in writes nothing, and offers no removal, since there is nothing to
+// remove.
+func addPortal(ctx context.Context, s awsconfig.SSOSession) error {
+	return syncOrAdd(ctx, []awsconfig.SSOSession{s}, true)
+}
+
+// syncOrAdd is syncSessions, or addPortal when adding.
+func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool) error {
 	failed := make([]error, len(sessions))
 	tokens := make([]string, len(sessions))
 	how := make([]string, len(sessions))
@@ -109,7 +129,7 @@ func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 		tokens[i], how[i], failed[i] = signIn(ctx, s)
 		if errors.Is(failed[i], errDeclined) {
 			declined[i] = true
-			if confirmRemoval(s) {
+			if !adding && confirmRemoval(s) {
 				remove = append(remove, s.Name)
 			}
 		}
@@ -122,7 +142,7 @@ func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 		if failed[i] != nil {
 			continue
 		}
-		sr := awsconfig.SessionRoles{Session: s}
+		sr := awsconfig.SessionRoles{Session: s, Add: adding}
 		for _, ar := range found[i] {
 			sr.Profiles = append(sr.Profiles, awsconfig.Profile{
 				Name:        profileName(s, ar),
@@ -170,7 +190,9 @@ func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 				fmt.Fprintf(os.Stderr, "%s: %s\n", s.Name, how[i])
 			}
 			fmt.Fprintf(os.Stderr, "%s: sync failed: %v\n", s.Name, failed[i])
-			fmt.Fprintf(os.Stderr, "  (if this portal is gone, delete its [sso-session %s] block from %s; the next sync removes its profiles)\n", s.Name, awsconfig.Path())
+			if !adding {
+				fmt.Fprintf(os.Stderr, "  (if this portal is gone, delete its [sso-session %s] block from %s; the next sync removes its profiles)\n", s.Name, awsconfig.Path())
+			}
 			bad = append(bad, s.Name)
 		default:
 			fmt.Fprintf(os.Stderr, "%s: %s\n", s.Name, how[i])
@@ -179,6 +201,9 @@ func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 	}
 	for _, d := range others {
 		fmt.Fprint(os.Stderr, diffReport(d))
+	}
+	if len(bad) > 0 && adding {
+		return fmt.Errorf("sync failed for %s; the portal was not added", strings.Join(bad, ", "))
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("sync failed for %s; its profiles are unchanged", strings.Join(bad, ", "))
@@ -201,7 +226,7 @@ var (
 // to ask on. A declined sign-in returns errDeclined, so a dead portal doesn't
 // hold up the rest of the sync.
 func signIn(ctx context.Context, s awsconfig.SSOSession) (token, how string, err error) {
-	switch tok, src := silentToken(ctx, s.Name, s.Region); src {
+	switch tok, src := silentToken(ctx, s.Name, s.StartURL, s.Region); src {
 	case sso.Cached:
 		return tok, "signed in (cached token)", nil
 	case sso.Refreshed:
@@ -230,11 +255,17 @@ func confirmRemoval(s awsconfig.SSOSession) bool {
 	return asked && yes
 }
 
+// interactive reports whether there is a terminal to ask on: stdin and stderr
+// both are one. Swapped out by tests.
+var interactive = func() bool {
+	return isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stderr.Fd())
+}
+
 // ask puts a yes/no question on stderr and returns the answer, with
 // yesByDefault deciding an empty one. asked is false, and nothing is shown,
-// when stdin and stderr aren't both terminals. Swapped out by tests.
+// when there is no terminal to ask on. Swapped out by tests.
 var ask = func(question string, yesByDefault bool) (yes, asked bool) {
-	if !isatty.IsTerminal(os.Stdin.Fd()) || !isatty.IsTerminal(os.Stderr.Fd()) {
+	if !interactive() {
 		return false, false
 	}
 	return askYesNo(os.Stdin, os.Stderr, question, yesByDefault), true

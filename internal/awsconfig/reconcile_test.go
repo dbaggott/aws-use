@@ -415,3 +415,32 @@ func TestManagedProfiles(t *testing.T) {
 		t.Errorf("ManagedProfiles = %+v", got)
 	}
 }
+
+func TestReconcileAddsASession(t *testing.T) {
+	path := writeConfig(t, "[profile mine]\nregion = us-east-1\n")
+	added := SSOSession{Name: "gamma", StartURL: "https://gamma.awsapps.com/start", Region: "eu-west-1"}
+	res := reconcileFile(t, SessionRoles{Session: added, Add: true, Profiles: []Profile{role("gamma-prod-Admin", "555555555555", "gamma-prod", "Admin")}})
+	if d := diffOf(t, res, "gamma"); !reflect.DeepEqual(d.Added, []string{"gamma-prod-Admin"}) {
+		t.Errorf("diff %+v", d)
+	}
+	b, _ := os.ReadFile(path)
+	want := "[profile mine]\nregion = us-east-1\n\n" +
+		"[sso-session gamma]\nsso_start_url = https://gamma.awsapps.com/start\nsso_region = eu-west-1\nsso_registration_scopes = sso:account:access\naws_use_synced = 2026-12-04T22:30:00Z\n" +
+		managed("gamma-prod-Admin", "gamma", "555555555555", "Admin", "eu-west-1", "gamma-prod")
+	if string(b) != want {
+		t.Errorf("config:\n%s\nwant:\n%s", b, want)
+	}
+}
+
+func TestReconcileNeverOverwritesASession(t *testing.T) {
+	path := writeConfig(t, twoSessions)
+	for _, name := range []string{"acme", "ACME"} {
+		_, err := Reconcile([]SessionRoles{{Session: SSOSession{Name: name, StartURL: "https://other.awsapps.com/start", Region: "us-east-1"}, Add: true}}, nil, syncTime)
+		if err == nil || !strings.Contains(err.Error(), "already has an [sso-session acme] block") {
+			t.Errorf("adding %s: %v", name, err)
+		}
+		if b, _ := os.ReadFile(path); string(b) != twoSessions {
+			t.Errorf("adding %s changed the config:\n%s", name, b)
+		}
+	}
+}
