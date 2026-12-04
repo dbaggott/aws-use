@@ -5,7 +5,9 @@ name: release
 # GitHub Release, and updates the Homebrew formula in dbaggott/homebrew-tap.
 # Pushes that don't change VERSION find the tag already present and no-op.
 # Every archive gets a build provenance attestation, which
-# `gh attestation verify` checks.
+# `gh attestation verify` checks. It runs after GoReleaser publishes, and only
+# the run that built the archives may attest them. So if that step fails, the
+# release is live without one: delete the release and its tag, then re-run.
 #
 # Releases build on the newest stable Go rather than go.mod's minimum, so each
 # one ships the latest stdlib security fixes.

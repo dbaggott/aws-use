@@ -93,3 +93,37 @@ func TestWriteLeavesNoTempFiles(t *testing.T) {
 		t.Errorf("dir has %d entries, want 1", len(entries))
 	}
 }
+
+func TestWriteThroughDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "dotfiles"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "config")
+	if err := os.Symlink(filepath.Join("dotfiles", "config"), link); err != nil { // relative, target missing
+		t.Fatal(err)
+	}
+	if err := Write(link, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("symlink was replaced: %v", err)
+	}
+	if got := read(t, filepath.Join(dir, "dotfiles", "config")); got != "new" {
+		t.Errorf("target content = %q", got)
+	}
+}
+
+func TestWriteRejectsSymlinkLoop(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	if err := os.Symlink(b, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(a, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(a, []byte("x"), 0o600); err == nil {
+		t.Error("Write through a symlink loop succeeded")
+	}
+}

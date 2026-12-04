@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/dbaggott/aws-use/internal/atomicfile"
-	"github.com/dbaggott/aws-use/internal/region"
 	"gopkg.in/ini.v1"
 )
 
@@ -55,8 +54,7 @@ func load() (*ini.File, error) {
 	return f, nil
 }
 
-// SSOSessions returns every [sso-session NAME] block, sorted by name. A block
-// whose sso_region isn't a region code is an error naming that session.
+// SSOSessions returns every [sso-session NAME] block, sorted by name.
 func SSOSessions() ([]SSOSession, error) {
 	f, err := load()
 	if err != nil {
@@ -68,15 +66,10 @@ func SSOSessions() ([]SSOSession, error) {
 		if !ok {
 			continue
 		}
-		name = strings.TrimSpace(name)
-		r := sec.Key("sso_region").String()
-		if err := region.Validate(r); err != nil {
-			return nil, fmt.Errorf("[sso-session %s] sso_region: %w", name, err)
-		}
 		out = append(out, SSOSession{
-			Name:     name,
+			Name:     strings.TrimSpace(name),
 			StartURL: sec.Key("sso_start_url").String(),
-			Region:   r,
+			Region:   sec.Key("sso_region").String(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
