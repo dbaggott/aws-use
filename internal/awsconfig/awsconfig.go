@@ -3,14 +3,12 @@
 package awsconfig
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/dbaggott/aws-use/internal/atomicfile"
 	"gopkg.in/ini.v1"
 )
 
@@ -19,6 +17,9 @@ type SSOSession struct {
 	Name     string
 	StartURL string
 	Region   string
+	// Synced is the block's aws_use_synced value: when `aws-use sync` last
+	// synced the session, as an RFC3339 UTC time, or empty if it never has.
+	Synced string
 }
 
 // Profile is a [profile NAME] block backed by an SSO session.
@@ -28,7 +29,17 @@ type Profile struct {
 	AccountID  string
 	RoleName   string
 	Region     string
+	// Managed marks a block `aws-use sync` owns (aws_use_managed = true): the
+	// account/role catalog is the managed blocks.
+	Managed     bool
+	AccountName string
 }
+
+const (
+	keyManaged     = "aws_use_managed"
+	keyAccountName = "aws_use_account_name"
+	keySynced      = "aws_use_synced"
+)
 
 // Path returns the AWS config file path, honoring AWS_CONFIG_FILE.
 func Path() string {
@@ -42,12 +53,22 @@ func Path() string {
 	return filepath.Join(home, ".aws", "config")
 }
 
+// loadOptions read the file the way the AWS CLI does, so writing it back keeps
+// what it holds: "#" and ";" inside a value are part of it, an indented line
+// under a key such as "s3 =" is a nested setting of that key, and quotes are
+// the value's own.
+var loadOptions = ini.LoadOptions{
+	IgnoreInlineComment:     true,
+	AllowNestedValues:       true,
+	PreserveSurroundedQuote: true,
+}
+
 func load() (*ini.File, error) {
 	path := Path()
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return ini.Empty(), nil
 	}
-	f, err := ini.Load(path)
+	f, err := ini.LoadSources(loadOptions, path)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
@@ -68,8 +89,9 @@ func SSOSessions() ([]SSOSession, error) {
 		}
 		out = append(out, SSOSession{
 			Name:     strings.TrimSpace(name),
-			StartURL: sec.Key("sso_start_url").String(),
-			Region:   sec.Key("sso_region").String(),
+			StartURL: value(sec, "sso_start_url"),
+			Region:   value(sec, "sso_region"),
+			Synced:   value(sec, keySynced),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -91,63 +113,74 @@ func ProfileInfo(profile string) (Profile, bool) {
 	if err != nil {
 		return Profile{}, false
 	}
-	session := sec.Key("sso_session").String()
-	if session == "" {
+	p := profileFrom(profile, sec)
+	if p.SSOSession == "" {
 		return Profile{}, false
 	}
-	return Profile{
-		Name:       profile,
-		SSOSession: session,
-		AccountID:  sec.Key("sso_account_id").String(),
-		RoleName:   sec.Key("sso_role_name").String(),
-		Region:     sec.Key("region").String(),
-	}, true
+	return p, true
 }
 
-// EnsureProfile creates or updates the [profile p.Name] block so it points at
-// the given SSO session/account/role. It is idempotent: an unchanged profile is
-// left untouched (and the file is not rewritten).
-func EnsureProfile(p Profile) error {
-	path := Path()
+func profileFrom(name string, sec *ini.Section) Profile {
+	return Profile{
+		Name:        name,
+		SSOSession:  value(sec, "sso_session"),
+		AccountID:   value(sec, "sso_account_id"),
+		RoleName:    value(sec, "sso_role_name"),
+		Region:      value(sec, "region"),
+		Managed:     strings.EqualFold(value(sec, keyManaged), "true"),
+		AccountName: value(sec, keyAccountName),
+	}
+}
+
+// value reads a key without adding it: ini's Section.Key creates a missing key,
+// which a later write of the file would then carry with an empty value.
+func value(sec *ini.Section, key string) string {
+	k, err := sec.GetKey(key)
+	if err != nil {
+		return ""
+	}
+	return k.String()
+}
+
+// profiles returns every [profile NAME] block in f, in file order.
+func profiles(f *ini.File) []Profile {
+	var out []Profile
+	for _, sec := range f.Sections() {
+		if name, ok := strings.CutPrefix(sec.Name(), "profile "); ok {
+			out = append(out, profileFrom(strings.TrimSpace(name), sec))
+		}
+	}
+	return out
+}
+
+// ManagedProfiles returns the account/role catalog: every profile block
+// `aws-use sync` owns, in SortProfiles order.
+func ManagedProfiles() ([]Profile, error) {
 	f, err := load()
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	secName := "profile " + p.Name
-	sec, err := f.GetSection(secName)
-	if err != nil {
-		sec, err = f.NewSection(secName)
-		if err != nil {
-			return err
+	var out []Profile
+	for _, p := range profiles(f) {
+		if p.Managed {
+			out = append(out, p)
 		}
 	}
+	SortProfiles(out)
+	return out, nil
+}
 
-	want := map[string]string{
-		"sso_session":    p.SSOSession,
-		"sso_account_id": p.AccountID,
-		"sso_role_name":  p.RoleName,
-		"region":         p.Region,
-	}
-	changed := false
-	for k, v := range want {
-		if sec.Key(k).String() != v {
-			sec.Key(k).SetValue(v)
-			changed = true
+// SortProfiles orders profiles by session, then account name, then role: the
+// order of `ls` and the picker, and the order in which a sync settles two roles
+// wanting one profile name.
+func SortProfiles(ps []Profile) {
+	sort.SliceStable(ps, func(i, j int) bool {
+		if ps[i].SSOSession != ps[j].SSOSession {
+			return ps[i].SSOSession < ps[j].SSOSession
 		}
-	}
-	if !changed {
-		return nil
-	}
-
-	if dir := filepath.Dir(path); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+		if ps[i].AccountName != ps[j].AccountName {
+			return ps[i].AccountName < ps[j].AccountName
 		}
-	}
-	var buf bytes.Buffer
-	if _, err := f.WriteTo(&buf); err != nil {
-		return err
-	}
-	return atomicfile.Write(path, buf.Bytes(), 0o600)
+		return ps[i].RoleName < ps[j].RoleName
+	})
 }

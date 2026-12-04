@@ -17,6 +17,8 @@ sso_session = dnbg
 sso_account_id = 224850139999
 sso_role_name = AdministratorAccess
 region = us-east-1
+aws_use_managed = true
+aws_use_account_name = ops
 
 [profile orphaned]
 sso_session = gone
@@ -49,10 +51,9 @@ func TestActiveTarget(t *testing.T) {
 		if ar.AccountID != "224850139999" || ar.RoleName != "AdministratorAccess" {
 			t.Errorf("account/role = %q / %q", ar.AccountID, ar.RoleName)
 		}
-		// Naming the account needs a live sso:ListAccounts call, which is the
-		// whole cost this path exists to avoid.
-		if ar.AccountName != "" {
-			t.Errorf("account name should be left blank, got %q", ar.AccountName)
+		// The account name comes from the catalog, with no network call.
+		if ar.AccountName != "ops" {
+			t.Errorf("account name = %q, want the catalog's", ar.AccountName)
 		}
 	})
 

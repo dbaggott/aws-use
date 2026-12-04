@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -132,19 +133,40 @@ func writeToken(sessionName string, t cachedToken) error {
 // token, else a silent refresh with the cached refresh token, else an
 // interactive login.
 func AcquireToken(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	if tok, ok := ValidToken(sessionName); ok {
-		return tok, nil
-	}
-	if tok, err := Refresh(ctx, sessionName, region); err == nil && tok != "" {
+	if tok, src := SilentToken(ctx, sessionName, region); src != NoToken {
 		return tok, nil
 	}
 	return Login(ctx, sessionName, startURL, region)
+}
+
+// TokenSource is where SilentToken found a token.
+type TokenSource int
+
+const (
+	NoToken   TokenSource = iota // none without a browser sign-in
+	Cached                       // a still-valid cached token
+	Refreshed                    // minted from the cached refresh token
+)
+
+// SilentToken returns a usable access token for a session without a browser:
+// a still-valid cached token, else a refresh with the cached refresh token.
+func SilentToken(ctx context.Context, sessionName, region string) (string, TokenSource) {
+	if tok, ok := ValidToken(sessionName); ok {
+		return tok, Cached
+	}
+	if tok, err := Refresh(ctx, sessionName, region); err == nil && tok != "" {
+		return tok, Refreshed
+	}
+	return "", NoToken
 }
 
 // Login signs in interactively. It uses the authorization-code + PKCE flow (a
 // local browser + 127.0.0.1 callback) by default; set AWS_USE_DEVICE_AUTH to use
 // the device-authorization flow instead, which suits headless/remote shells.
 func Login(ctx context.Context, sessionName, startURL, region string) (string, error) {
+	// The browser comes up over the terminal, so say which portal it is for
+	// before it does.
+	fmt.Fprintf(os.Stderr, "%s: signing in (%s)\n", sessionName, startURL)
 	if os.Getenv("AWS_USE_DEVICE_AUTH") != "" {
 		return loginDeviceCode(ctx, sessionName, startURL, region)
 	}
@@ -222,49 +244,44 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 		var slow *oidctypes.SlowDownException
 		switch {
 		case errors.As(err, &pending):
-			time.Sleep(interval)
 		case errors.As(err, &slow):
 			interval += 5 * time.Second
-			time.Sleep(interval)
 		default:
 			return "", fmt.Errorf("creating token: %w", err)
 		}
+		select {
+		case <-time.After(interval):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
 }
 
-// AccountName resolves an account's display name via sso:ListAccounts. It's much
-// cheaper than Discover (no per-account role listing) — used to label the active
-// account in `current`.
-func AccountName(ctx context.Context, region, accessToken, accountID string) (string, error) {
-	cfg, err := clientConfig(region)
-	if err != nil {
-		return "", err
-	}
-	client := sso.NewFromConfig(cfg)
-	p := sso.NewListAccountsPaginator(client, &sso.ListAccountsInput{AccessToken: aws.String(accessToken)})
-	for p.HasMorePages() {
-		page, err := p.NextPage(ctx)
-		if err != nil {
-			return "", err
-		}
-		for _, a := range page.AccountList {
-			if aws.ToString(a.AccountId) == accountID {
-				return aws.ToString(a.AccountName), nil
-			}
-		}
-	}
-	return "", nil
+// Client is the part of the SSO API discovery uses.
+type Client interface {
+	sso.ListAccountsAPIClient
+	sso.ListAccountRolesAPIClient
 }
 
-// Discover lists every (account, role) the access token can assume in a session.
-func Discover(ctx context.Context, sessionName, region, accessToken string) ([]AccountRole, error) {
+// NewClient returns the SSO API client for a session's region.
+func NewClient(region string) (Client, error) {
 	cfg, err := clientConfig(region)
 	if err != nil {
 		return nil, err
 	}
-	client := sso.NewFromConfig(cfg)
+	return sso.NewFromConfig(cfg), nil
+}
 
-	var out []AccountRole
+// discoverConcurrency bounds the ListAccountRoles calls in flight at once. The
+// SDK's default retryer backs off on TooManyRequestsException.
+const discoverConcurrency = 8
+
+// Discover lists every (account, role) the access token can assume in a
+// session: one ListAccounts listing, then each account's ListAccountRoles
+// listing, discoverConcurrency accounts at a time. Roles come back grouped by
+// account, in ListAccounts order.
+func Discover(ctx context.Context, client Client, sessionName, accessToken string) ([]AccountRole, error) {
+	var accounts []AccountRole
 	accts := sso.NewListAccountsPaginator(client, &sso.ListAccountsInput{AccessToken: aws.String(accessToken)})
 	for accts.HasMorePages() {
 		page, err := accts.NextPage(ctx)
@@ -272,27 +289,86 @@ func Discover(ctx context.Context, sessionName, region, accessToken string) ([]A
 			return nil, fmt.Errorf("listing accounts: %w", err)
 		}
 		for _, a := range page.AccountList {
-			roles := sso.NewListAccountRolesPaginator(client, &sso.ListAccountRolesInput{
-				AccessToken: aws.String(accessToken),
-				AccountId:   a.AccountId,
+			accounts = append(accounts, AccountRole{
+				Session:     sessionName,
+				AccountID:   aws.ToString(a.AccountId),
+				AccountName: aws.ToString(a.AccountName),
 			})
-			for roles.HasMorePages() {
-				rp, err := roles.NextPage(ctx)
-				if err != nil {
-					return nil, fmt.Errorf("listing roles for %s: %w", aws.ToString(a.AccountId), err)
-				}
-				for _, r := range rp.RoleList {
-					out = append(out, AccountRole{
-						Session:     sessionName,
-						AccountID:   aws.ToString(a.AccountId),
-						AccountName: aws.ToString(a.AccountName),
-						RoleName:    aws.ToString(r.RoleName),
-					})
-				}
+		}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	perAccount := make([][]AccountRole, len(accounts))
+	errs := make([]error, len(accounts))
+	sem := make(chan struct{}, discoverConcurrency)
+	var wg sync.WaitGroup
+	for i, a := range accounts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				errs[i] = ctx.Err()
+				return
 			}
+			defer func() { <-sem }()
+			perAccount[i], errs[i] = accountRoles(ctx, client, a, accessToken)
+			if errs[i] != nil {
+				cancel()
+			}
+		}()
+	}
+	wg.Wait()
+
+	var out []AccountRole
+	for i := range accounts {
+		if errs[i] != nil {
+			return nil, firstCause(errs)
+		}
+		out = append(out, perAccount[i]...)
+	}
+	return out, nil
+}
+
+// accountRoles lists the roles of one account.
+func accountRoles(ctx context.Context, client Client, a AccountRole, accessToken string) ([]AccountRole, error) {
+	var out []AccountRole
+	roles := sso.NewListAccountRolesPaginator(client, &sso.ListAccountRolesInput{
+		AccessToken: aws.String(accessToken),
+		AccountId:   aws.String(a.AccountID),
+	})
+	for roles.HasMorePages() {
+		rp, err := roles.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("listing roles for %s: %w", a.AccountID, err)
+		}
+		for _, r := range rp.RoleList {
+			ar := a
+			ar.RoleName = aws.ToString(r.RoleName)
+			out = append(out, ar)
 		}
 	}
 	return out, nil
+}
+
+// firstCause returns the first error that is not the cancellation one failed
+// listing caused in the others.
+func firstCause(errs []error) error {
+	var first error
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, context.Canceled) {
+			return err
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // loginPKCE runs the OAuth 2.0 authorization-code flow with PKCE: register a
@@ -352,7 +428,7 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 
 	results := make(chan callbackResult, 1)
 	mux := http.NewServeMux()
-	mux.Handle("/oauth/callback", callbackHandler(state, results))
+	mux.Handle("/oauth/callback", callbackHandler(sessionName, state, results))
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	defer func() { _ = srv.Shutdown(context.Background()) }()
@@ -450,7 +526,7 @@ type callbackResult struct {
 // An error redirect is accepted without a state too, since the user would
 // otherwise wait out the timeout; the worst a local process can do with that
 // is abort the sign-in.
-func callbackHandler(state string, results chan<- callbackResult) http.HandlerFunc {
+func callbackHandler(sessionName, state string, results chan<- callbackResult) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		qs := r.URL.Query()
 		got := qs.Get("state")
@@ -466,7 +542,9 @@ func callbackHandler(state string, results chan<- callbackResult) http.HandlerFu
 			http.Error(w, "aws-use: no authorization code", http.StatusBadRequest)
 			res.err = errors.New("no authorization code in callback")
 		default:
-			_, _ = fmt.Fprintln(w, "aws-use: sign-in complete — you can close this window.")
+			// Plain text, so a session name can't become markup.
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = fmt.Fprintf(w, "aws-use: signed in to %s — you can close this window.\n", sessionName)
 			res.code = qs.Get("code")
 		}
 		select {

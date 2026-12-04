@@ -58,6 +58,7 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 | Command | What it does |
 | :--- | :--- |
 | `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match account names, IDs and roles anywhere, ignoring case, or abbreviate them (`prd` for `production`); a word equal to a session name picks that session. A unique match switches immediately, and so does a unique exact one (`acme` over `acme-production`); an abbreviation always opens the picker to confirm. |
+| `aws-use sync [session]` | Discover every account/role your sessions can assume and write a profile for each to `~/.aws/config`, adding, renaming and removing only the profiles it manages (`aws_use_managed = true`). A profile you wrote yourself is left alone unless it has exactly the name `sync` computes for a role, which `sync` then takes over. Switching, `ls` and `current` read those profiles, so run it again when your access changes. With a session name, syncs only that session. |
 | `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. Alias: `open`. |
@@ -74,7 +75,7 @@ aws-use console --print                                 # print the link instead
 
 | Environment variable | Effect |
 | :--- | :--- |
-| `AWS_USE_PROFILE_TEMPLATE` | Name for generated profiles. Default `{account}-{role}`; tokens `{session}`, `{account}`, `{role}`. |
+| `AWS_USE_PROFILE_TEMPLATE` | Name for generated profiles. Default `{session}-{account}-{role}`; tokens `{session}`, `{account}`, `{role}`. Takes effect at the next `aws-use sync`, which renames the profiles. A template without `{session}` can give two sessions' roles the same name: the session already holding a name keeps it, and `sync` warns about the role it skips. Profiles earlier versions wrote under the old default, `{account}-{role}`, are left as they are for you to delete. |
 | `AWS_USE_DEVICE_AUTH` | Log in with a device code instead of a local browser, for headless or remote shells. |
 
 <details>

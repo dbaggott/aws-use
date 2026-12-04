@@ -1,0 +1,343 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dbaggott/aws-use/internal/awsconfig"
+	"github.com/dbaggott/aws-use/internal/sso"
+	"github.com/mattn/go-isatty"
+	"github.com/spf13/cobra"
+)
+
+func newSyncCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "sync [session|start-url]",
+		Short: "Refresh the catalog of accounts/roles from AWS",
+		Long: `Discover every account/role your SSO sessions can assume and write a
+~/.aws/config profile for each, so switching, "ls" and "current" can read them
+without asking AWS.
+
+With no argument every session is synced; name a session to sync only that one.
+A sync adds profiles for new roles, renames them when their computed name
+changes (an account rename, or a new AWS_USE_PROFILE_TEMPLATE), and removes the
+ones for roles you no longer have. It changes only the profiles it manages
+(marked aws_use_managed = true), and logs in when a session needs it. A
+profile you wrote yourself is left alone, unless it has exactly the name sync
+computes for a role: then sync sets its SSO keys and manages it from then on.`,
+		Example: `  aws-use sync            sync every session
+  aws-use sync dnbg       sync only the dnbg session`,
+		GroupID:           "core",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeSession,
+		RunE:              func(cmd *cobra.Command, args []string) error { return runSync(cmd.Context(), args) },
+	}
+}
+
+// completeSession offers the configured session names for `sync`'s one argument.
+func completeSession(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	sessions, err := awsconfig.SSOSessions()
+	if err != nil || len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	var out []string
+	for _, s := range sessions {
+		if strings.HasPrefix(s.Name, toComplete) {
+			out = append(out, s.Name)
+		}
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+func runSync(ctx context.Context, args []string) error {
+	sessions, err := awsconfig.SSOSessions()
+	if err != nil {
+		return err
+	}
+	if len(sessions) == 0 {
+		return fmt.Errorf("no [sso-session] blocks in %s — run `aws configure sso` first", awsconfig.Path())
+	}
+	if len(args) == 0 {
+		return syncSessions(ctx, sessions)
+	}
+
+	arg := args[0]
+	if strings.HasPrefix(arg, "https://") {
+		return fmt.Errorf("aws-use can't add a portal from its start URL yet: add its [sso-session] block to %s by hand or with `aws configure sso`, then run `aws-use sync <session>`", awsconfig.Path())
+	}
+	for _, s := range sessions {
+		if strings.EqualFold(s.Name, arg) {
+			return syncSessions(ctx, []awsconfig.SSOSession{s})
+		}
+	}
+	names := make([]string, len(sessions))
+	for i, s := range sessions {
+		names[i] = s.Name
+	}
+	return fmt.Errorf("no session named %q; configured sessions: %s", arg, strings.Join(names, ", "))
+}
+
+// newSSOClient is sso.NewClient, swapped out by tests.
+var newSSOClient = sso.NewClient
+
+// syncSessions brings the catalog of each session up to date with what AWS
+// grants it. It signs in to each session that needs it, one at a time, then
+// discovers every session's account/roles at once, and reconciles the sessions
+// whose discovery succeeded in one write of the config file. Every sync goes
+// through here, so a session that fails keeps its profiles and its
+// aws_use_synced as they were, and a profile name two roles want goes to one of
+// them, whichever sync runs.
+//
+// A session whose browser sign-in is declined is skipped rather than failed,
+// and its portal can be removed in the same write. It reports each session's
+// sign-in and changes, each skipped role and each failure on stderr, and fails
+// if any session failed.
+func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
+	failed := make([]error, len(sessions))
+	tokens := make([]string, len(sessions))
+	how := make([]string, len(sessions))
+	declined := make([]bool, len(sessions))
+	var remove []string
+	for i, s := range sessions {
+		tokens[i], how[i], failed[i] = signIn(ctx, s)
+		if errors.Is(failed[i], errDeclined) {
+			declined[i] = true
+			if confirmRemoval(s) {
+				remove = append(remove, s.Name)
+			}
+		}
+	}
+
+	found := discoverAll(ctx, sessions, tokens, failed)
+
+	var want []awsconfig.SessionRoles
+	for i, s := range sessions {
+		if failed[i] != nil {
+			continue
+		}
+		sr := awsconfig.SessionRoles{Session: s}
+		for _, ar := range found[i] {
+			sr.Profiles = append(sr.Profiles, awsconfig.Profile{
+				Name:        profileName(s, ar),
+				AccountID:   ar.AccountID,
+				RoleName:    ar.RoleName,
+				AccountName: ar.AccountName,
+			})
+		}
+		want = append(want, sr)
+	}
+
+	diffs := map[string]awsconfig.Diff{}
+	var others []awsconfig.Diff // sessions removed from the config earlier
+	if len(want)+len(remove) > 0 {
+		res, err := awsconfig.Reconcile(want, remove, time.Now())
+		if err != nil {
+			return err
+		}
+		for _, sk := range res.Skipped {
+			fmt.Fprintln(os.Stderr, skipWarning(sk))
+		}
+		inSync := map[string]bool{}
+		for _, s := range sessions {
+			inSync[s.Name] = true
+		}
+		for _, d := range res.Diffs {
+			if inSync[d.Session] {
+				diffs[d.Session] = d
+			} else {
+				others = append(others, d)
+			}
+		}
+	}
+
+	var bad []string
+	for i, s := range sessions {
+		switch {
+		case declined[i]:
+			fmt.Fprintf(os.Stderr, "%s: skipped (sign-in declined)\n", s.Name)
+			if d, ok := diffs[s.Name]; ok {
+				fmt.Fprint(os.Stderr, diffReport(d))
+			}
+		case failed[i] != nil:
+			if how[i] != "" {
+				fmt.Fprintf(os.Stderr, "%s: %s\n", s.Name, how[i])
+			}
+			fmt.Fprintf(os.Stderr, "%s: sync failed: %v\n", s.Name, failed[i])
+			fmt.Fprintf(os.Stderr, "  (if this portal is gone, delete its [sso-session %s] block from %s; the next sync removes its profiles)\n", s.Name, awsconfig.Path())
+			bad = append(bad, s.Name)
+		default:
+			fmt.Fprintf(os.Stderr, "%s: %s\n", s.Name, how[i])
+			fmt.Fprint(os.Stderr, diffReport(diffs[s.Name]))
+		}
+	}
+	for _, d := range others {
+		fmt.Fprint(os.Stderr, diffReport(d))
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("sync failed for %s; its profiles are unchanged", strings.Join(bad, ", "))
+	}
+	return nil
+}
+
+// errDeclined is a session's outcome when its browser sign-in was declined: a
+// skip, not a failure.
+var errDeclined = errors.New("sign-in declined")
+
+// Swapped out by tests.
+var (
+	silentToken = sso.SilentToken
+	login       = sso.Login
+)
+
+// signIn gets a session's token, and says how: a cached or silently refreshed
+// one, or else a browser sign-in, after asking first when there is a terminal
+// to ask on. A declined sign-in returns errDeclined, so a dead portal doesn't
+// hold up the rest of the sync.
+func signIn(ctx context.Context, s awsconfig.SSOSession) (token, how string, err error) {
+	switch tok, src := silentToken(ctx, s.Name, s.Region); src {
+	case sso.Cached:
+		return tok, "signed in (cached token)", nil
+	case sso.Refreshed:
+		return tok, "signed in (token refreshed)", nil
+	}
+	if yes, asked := ask(fmt.Sprintf("%s: sign-in needed (%s). Sign in now? [Y/n] ", s.Name, s.StartURL), true); asked && !yes {
+		return "", "", errDeclined
+	}
+	tok, err := login(ctx, s.Name, s.StartURL, s.Region)
+	if err != nil {
+		return "", "", err
+	}
+	return tok, "signed in via browser", nil
+}
+
+// confirmRemoval asks whether to remove a declined session's portal: its
+// [sso-session] block and the profiles aws-use manages for it. No is the
+// default.
+func confirmRemoval(s awsconfig.SSOSession) bool {
+	profiles, err := catalog(s.Name)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: not offering to remove the portal: %v\n", s.Name, err)
+		return false
+	}
+	yes, asked := ask(fmt.Sprintf("Remove portal %s and its %d profiles managed by aws-use? [y/N] ", s.Name, len(profiles)), false)
+	return asked && yes
+}
+
+// ask puts a yes/no question on stderr and returns the answer, with
+// yesByDefault deciding an empty one. asked is false, and nothing is shown,
+// when stdin and stderr aren't both terminals. Swapped out by tests.
+var ask = func(question string, yesByDefault bool) (yes, asked bool) {
+	if !isatty.IsTerminal(os.Stdin.Fd()) || !isatty.IsTerminal(os.Stderr.Fd()) {
+		return false, false
+	}
+	return askYesNo(os.Stdin, os.Stderr, question, yesByDefault), true
+}
+
+// askYesNo writes question to out and reads answers from in until one is yes
+// (y or yes) or no (n or no), ignoring case; an empty answer is yesByDefault.
+// End of input is a no.
+func askYesNo(in io.Reader, out io.Writer, question string, yesByDefault bool) bool {
+	r := bufio.NewReader(in)
+	for {
+		_, _ = fmt.Fprint(out, question)
+		line, err := r.ReadString('\n')
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "":
+			if err != nil {
+				_, _ = fmt.Fprintln(out)
+				return false
+			}
+			return yesByDefault
+		case "y", "yes":
+			return true
+		case "n", "no":
+			return false
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(out)
+			return false
+		}
+	}
+}
+
+// discoverAll discovers the account/roles of every session not already failed,
+// all at once, recording each session's failure in failed.
+func discoverAll(ctx context.Context, sessions []awsconfig.SSOSession, tokens []string, failed []error) [][]sso.AccountRole {
+	found := make([][]sso.AccountRole, len(sessions))
+	var names []string
+	for i, s := range sessions {
+		if failed[i] == nil {
+			names = append(names, s.Name)
+		}
+	}
+	if len(names) == 0 {
+		return found
+	}
+	// Each session's failure is recorded in failed, so spin's own error is nil.
+	_ = spin("discovering accounts in "+strings.Join(names, ", "), func() error {
+		var wg sync.WaitGroup
+		for i, s := range sessions {
+			if failed[i] != nil {
+				continue
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				client, err := newSSOClient(s.Region)
+				if err != nil {
+					failed[i] = err
+					return
+				}
+				found[i], failed[i] = sso.Discover(ctx, client, s.Name, tokens[i])
+			}()
+		}
+		wg.Wait()
+		return nil
+	})
+	return found
+}
+
+// skipWarning explains a role a sync left out because its profile name was
+// taken. Only a clash across sessions can be told apart by {session}.
+func skipWarning(sk awsconfig.Skip) string {
+	w, o := sk.Wanted, sk.Owner
+	msg := fmt.Sprintf("warning: skipped %s %s (%s) %s: profile %s already belongs to %s %s (%s) %s",
+		w.SSOSession, w.AccountName, w.AccountID, w.RoleName, w.Name,
+		o.SSOSession, o.AccountName, o.AccountID, o.RoleName)
+	if w.SSOSession != o.SSOSession {
+		msg += " — add {session} to AWS_USE_PROFILE_TEMPLATE to give each session its own names"
+	}
+	return msg
+}
+
+// diffReport renders one session's sync changes, or says there were none.
+func diffReport(d awsconfig.Diff) string {
+	if d.Empty() {
+		return d.Session + ": synced (no changes needed)\n"
+	}
+	var b strings.Builder
+	b.WriteString(d.Session + ":\n")
+	for _, n := range d.Added {
+		fmt.Fprintf(&b, "  added    %s\n", n)
+	}
+	for _, r := range d.Renamed {
+		fmt.Fprintf(&b, "  renamed  %s → %s\n", r.From, r.To)
+	}
+	for _, n := range d.Updated {
+		fmt.Fprintf(&b, "  updated  %s\n", n)
+	}
+	for _, n := range d.Removed {
+		fmt.Fprintf(&b, "  removed  %s\n", n)
+	}
+	if d.PortalRemoved {
+		fmt.Fprintf(&b, "  removed  [sso-session %s]\n", d.Session)
+	}
+	return b.String()
+}

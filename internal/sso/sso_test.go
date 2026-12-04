@@ -117,7 +117,7 @@ func callback(h http.Handler, query string) int {
 
 func TestCallbackIgnoresWrongState(t *testing.T) {
 	results := make(chan callbackResult, 1)
-	h := callbackHandler("good", results)
+	h := callbackHandler("acme", "good", results)
 
 	for _, q := range []string{"state=bad&code=attacker", "state=bad&error=access_denied", "code=nostate"} {
 		if got := callback(h, q); got != http.StatusBadRequest {
@@ -128,7 +128,11 @@ func TestCallbackIgnoresWrongState(t *testing.T) {
 		t.Fatal("a request with the wrong state reached the login")
 	}
 
-	callback(h, "state=good&code=real")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/callback?state=good&code=real", nil))
+	if body := rec.Body.String(); !strings.Contains(body, "signed in to acme") {
+		t.Errorf("success page = %q, want it to name the session", body)
+	}
 	if res := <-results; res.code != "real" || res.err != nil {
 		t.Errorf("result = %+v, want code real", res)
 	}
@@ -138,7 +142,7 @@ func TestCallbackIgnoresWrongState(t *testing.T) {
 // the user waiting out the timeout.
 func TestCallbackReportsStatelessError(t *testing.T) {
 	results := make(chan callbackResult, 1)
-	callback(callbackHandler("good", results), "error=access_denied")
+	callback(callbackHandler("acme", "good", results), "error=access_denied")
 	if res := <-results; res.err == nil {
 		t.Errorf("result = %+v, want an error", res)
 	}
@@ -146,7 +150,7 @@ func TestCallbackReportsStatelessError(t *testing.T) {
 
 func TestCallbackKeepsFirstResult(t *testing.T) {
 	results := make(chan callbackResult, 1)
-	h := callbackHandler("s", results)
+	h := callbackHandler("acme", "s", results)
 	done := make(chan struct{})
 	go func() {
 		callback(h, "state=s&code=first")

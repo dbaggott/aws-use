@@ -75,12 +75,12 @@ func TestProfileName(t *testing.T) {
 	s := awsconfig.SSOSession{Name: "dnbg"}
 	ar := sso.AccountRole{AccountName: "dnbg-management", RoleName: "AdministratorAccess"}
 
-	if got := profileName(s, ar); got != "dnbg-management-AdministratorAccess" {
+	if got := profileName(s, ar); got != "dnbg-dnbg-management-AdministratorAccess" {
 		t.Errorf("default template: got %q", got)
 	}
 
-	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{session}-{account}-{role}")
-	if got := profileName(s, ar); got != "dnbg-dnbg-management-AdministratorAccess" {
+	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{account}-{role}")
+	if got := profileName(s, ar); got != "dnbg-management-AdministratorAccess" {
 		t.Errorf("custom template: got %q", got)
 	}
 }
@@ -112,16 +112,16 @@ func TestResolveSession(t *testing.T) {
 }
 
 // readmeRoles is the session the README's examples run against.
-var readmeRoles = []sso.AccountRole{
-	{AccountName: "acme-production", AccountID: "123456789012", RoleName: "AdministratorAccess"},
-	{AccountName: "acme-production", AccountID: "123456789012", RoleName: "ReadOnlyAccess"},
-	{AccountName: "acme-sandbox", AccountID: "210987654321", RoleName: "AdministratorAccess"},
-	{AccountName: "acme-staging", AccountID: "555555555555", RoleName: "PowerUserAccess"},
+var readmeRoles = []awsconfig.Profile{
+	{Name: "acme-production-AdministratorAccess", AccountName: "acme-production", AccountID: "123456789012", RoleName: "AdministratorAccess"},
+	{Name: "acme-production-ReadOnlyAccess", AccountName: "acme-production", AccountID: "123456789012", RoleName: "ReadOnlyAccess"},
+	{Name: "acme-sandbox-AdministratorAccess", AccountName: "acme-sandbox", AccountID: "210987654321", RoleName: "AdministratorAccess"},
+	{Name: "acme-staging-PowerUserAccess", AccountName: "acme-staging", AccountID: "555555555555", RoleName: "PowerUserAccess"},
 }
 
 // lookup is the command-line half of resolveRole: the role a query names
 // outright, or else the ranked roles the picker would open with.
-func lookup(roles []sso.AccountRole, query string) (sso.AccountRole, bool, []string) {
+func lookup(roles []awsconfig.Profile, query string) (awsconfig.Profile, bool, []string) {
 	results := match.Rank(roleFields(roles), query)
 	if i, ok := match.Unambiguous(results); ok {
 		return roles[i], true, nil
@@ -130,7 +130,7 @@ func lookup(roles []sso.AccountRole, query string) (sso.AccountRole, bool, []str
 	for _, r := range results {
 		picks = append(picks, roles[r.Index].AccountName+"/"+roles[r.Index].RoleName)
 	}
-	return sso.AccountRole{}, false, picks
+	return awsconfig.Profile{}, false, picks
 }
 
 func TestCommandLineLookupSwitches(t *testing.T) {
@@ -185,8 +185,7 @@ func TestCommandLineLookupPicks(t *testing.T) {
 }
 
 func TestCurrentFirst(t *testing.T) {
-	session := awsconfig.SSOSession{Name: "acme"}
-	names := func(rs []sso.AccountRole) []string {
+	names := func(rs []awsconfig.Profile) []string {
 		var out []string
 		for _, r := range rs {
 			out = append(out, r.AccountName+"/"+r.RoleName)
@@ -194,9 +193,9 @@ func TestCurrentFirst(t *testing.T) {
 		return out
 	}
 
-	roles := append([]sso.AccountRole{}, readmeRoles...)
+	roles := append([]awsconfig.Profile{}, readmeRoles...)
 	t.Setenv("AWS_PROFILE", "acme-sandbox-AdministratorAccess")
-	currentFirst(roles, session)
+	currentFirst(roles)
 	want := []string{
 		"acme-sandbox/AdministratorAccess",
 		"acme-production/AdministratorAccess",
@@ -204,23 +203,23 @@ func TestCurrentFirst(t *testing.T) {
 		"acme-staging/PowerUserAccess",
 	}
 	if got := names(roles); !reflect.DeepEqual(got, want) {
-		t.Errorf("default template: %v, want %v", got, want)
+		t.Errorf("%v, want %v", got, want)
 	}
 
-	// The profile name follows AWS_USE_PROFILE_TEMPLATE.
-	roles = append([]sso.AccountRole{}, readmeRoles...)
+	// The catalog's names are what count, not the template's (R10).
+	roles = append([]awsconfig.Profile{}, readmeRoles...)
 	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{session}.{role}.{account}")
-	t.Setenv("AWS_PROFILE", "acme.PowerUserAccess.acme-staging")
-	currentFirst(roles, session)
+	t.Setenv("AWS_PROFILE", "acme-staging-PowerUserAccess")
+	currentFirst(roles)
 	if got := names(roles)[0]; got != "acme-staging/PowerUserAccess" {
-		t.Errorf("custom template: first is %s", got)
+		t.Errorf("changed template: first is %s", got)
 	}
 
 	// No active profile, or one not in this session: order unchanged.
 	for _, active := range []string{"", "elsewhere"} {
-		roles = append([]sso.AccountRole{}, readmeRoles...)
+		roles = append([]awsconfig.Profile{}, readmeRoles...)
 		t.Setenv("AWS_PROFILE", active)
-		currentFirst(roles, session)
+		currentFirst(roles)
 		if !reflect.DeepEqual(roles, readmeRoles) {
 			t.Errorf("AWS_PROFILE=%q reordered roles: %v", active, names(roles))
 		}
