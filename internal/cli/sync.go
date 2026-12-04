@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -79,9 +80,8 @@ var newSSOClient = sso.NewClient
 func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 	failed := make([]error, len(sessions))
 	tokens := make([]string, len(sessions))
-	keys := enterKeys()
 	for i, s := range sessions {
-		tokens[i], failed[i] = signIn(ctx, s, keys)
+		tokens[i], failed[i] = signIn(ctx, s)
 	}
 
 	found := discoverAll(ctx, sessions, tokens, failed)
@@ -130,67 +130,62 @@ func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 	return nil
 }
 
-// errSkipped is a session's failure when Enter skipped its sign-in.
+// errSkipped is a session's failure when its sign-in was declined.
 var errSkipped = errors.New("sign-in skipped")
 
-// signIn gets a session's token. With keys (stdin is a terminal), a browser
-// sign-in says that Enter skips it, and an Enter while it waits cancels that
-// sign-in alone, failing the session with errSkipped so a dead portal doesn't
-// hold up the rest of the sync. Ctrl-C still ends the whole command.
-func signIn(ctx context.Context, s awsconfig.SSOSession, keys <-chan struct{}) (string, error) {
-	if keys == nil {
-		return acquireToken(ctx, s.Name, s.StartURL, s.Region)
+// Swapped out by tests.
+var (
+	silentToken = sso.SilentToken
+	login       = sso.Login
+)
+
+// signIn gets a session's token: a cached or silently refreshed one, or else a
+// browser sign-in, after asking first when there is a terminal to ask on. A
+// declined sign-in fails the session with errSkipped, so a dead portal doesn't
+// hold up the rest of the sync.
+func signIn(ctx context.Context, s awsconfig.SSOSession) (string, error) {
+	if tok, ok := silentToken(ctx, s.Name, s.Region); ok {
+		return tok, nil
 	}
-	// An Enter pressed before this sign-in began is not meant for it.
-	select {
-	case <-keys:
-	default:
+	if !confirmSignIn(s) {
+		return "", errSkipped
 	}
-	ctx, cancel := context.WithCancel(sso.WithSignInNote(ctx, " — press Enter to skip this session"))
-	defer cancel()
-	skipped, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		select {
-		case <-keys:
-			close(skipped)
-			cancel()
-		case <-done:
-		}
-	}()
-	tok, err := acquireToken(ctx, s.Name, s.StartURL, s.Region)
-	close(done)
-	if err != nil {
-		select {
-		case <-skipped:
-			return "", errSkipped
-		default:
-		}
-	}
-	return tok, err
+	return login(ctx, s.Name, s.StartURL, s.Region)
 }
 
-// enterKeys returns a channel that receives each Enter typed on stdin, or nil
-// when stdin isn't a terminal. One reader serves every sync in the process.
-// Swapped out by tests.
-var enterKeys = sync.OnceValue(func() <-chan struct{} {
-	if !isatty.IsTerminal(os.Stdin.Fd()) {
-		return nil
+// confirmSignIn asks on stderr whether to sign in to a session in the browser,
+// and reports the answer. Without a terminal on stdin and stderr there is no
+// one to ask, so the sign-in goes ahead. Swapped out by tests.
+var confirmSignIn = func(s awsconfig.SSOSession) bool {
+	if !isatty.IsTerminal(os.Stdin.Fd()) || !isatty.IsTerminal(os.Stderr.Fd()) {
+		return true
 	}
-	keys := make(chan struct{}, 1)
-	go func() {
-		r := bufio.NewReader(os.Stdin)
-		for {
-			if _, err := r.ReadString('\n'); err != nil {
-				return
+	return askYesNo(os.Stdin, os.Stderr, fmt.Sprintf("%s: sign-in needed (%s). Sign in now? [Y/n] ", s.Name, s.StartURL))
+}
+
+// askYesNo writes question to out and reads answers from in until one is yes
+// (y, yes, or nothing) or no (n, no), ignoring case. End of input is a no.
+func askYesNo(in io.Reader, out io.Writer, question string) bool {
+	r := bufio.NewReader(in)
+	for {
+		_, _ = fmt.Fprint(out, question)
+		line, err := r.ReadString('\n')
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "", "y", "yes":
+			if err != nil && line == "" {
+				_, _ = fmt.Fprintln(out)
+				return false
 			}
-			select {
-			case keys <- struct{}{}:
-			default: // one pending Enter is enough
-			}
+			return true
+		case "n", "no":
+			return false
 		}
-	}()
-	return keys
-})
+		if err != nil {
+			_, _ = fmt.Fprintln(out)
+			return false
+		}
+	}
+}
 
 // discoverAll discovers the account/roles of every session not already failed,
 // all at once, recording each session's failure in failed.

@@ -114,8 +114,7 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 	betaAPI = &stubSSO{session: "beta", tr: tr}
 	byRegion := map[string]*stubSSO{"us-east-1": acmeAPI, "us-west-2": betaAPI}
 
-	oldClient, oldToken, oldKeys := newSSOClient, acquireToken, enterKeys
-	enterKeys = func() <-chan struct{} { return nil }
+	oldClient, oldToken, oldSilent, oldLogin, oldConfirm := newSSOClient, acquireToken, silentToken, login, confirmSignIn
 	newSSOClient = func(region string) (sso.Client, error) {
 		tr.mu.Lock()
 		tr.clients++
@@ -123,7 +122,18 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		return byRegion[region], nil
 	}
 	acquireToken = func(context.Context, string, string, string) (string, error) { return "token", nil }
-	t.Cleanup(func() { newSSOClient, acquireToken, enterKeys = oldClient, oldToken, oldKeys })
+	silentToken = func(context.Context, string, string) (string, bool) { return "token", true }
+	login = func(_ context.Context, session, _, _ string) (string, error) {
+		t.Errorf("unexpected browser sign-in to %s", session)
+		return "", errors.New("no browser in tests")
+	}
+	confirmSignIn = func(s awsconfig.SSOSession) bool {
+		t.Errorf("unexpected sign-in prompt for %s", s.Name)
+		return false
+	}
+	t.Cleanup(func() {
+		newSSOClient, acquireToken, silentToken, login, confirmSignIn = oldClient, oldToken, oldSilent, oldLogin, oldConfirm
+	})
 	return acmeAPI, betaAPI, tr
 }
 
@@ -291,55 +301,77 @@ func TestSyncFailureLeavesTheSessionAlone(t *testing.T) {
 	}
 }
 
-func TestSyncEnterSkipsASignIn(t *testing.T) {
+func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 	writeConfig(t, twoPortals)
 	acmeAPI, betaAPI, _ := stubAWS(t)
 	acmeAPI.grant("111111111111", "acme-prod", "Admin")
 	betaAPI.grant("333333333333", "beta-prod", "Admin")
 
-	keys := make(chan struct{}, 1)
-	keys <- struct{}{} // typed before any sign-in: must not skip acme
-	enterKeys = func() <-chan struct{} { return keys }
-	notes := map[string]string{}
-	acquireToken = func(ctx context.Context, session, _, _ string) (string, error) {
-		notes[session] = sso.SignInNote(ctx)
-		if session == "acme" {
-			return "token", nil // cached
-		}
-		// beta's browser sign-in waits on a dead portal until Enter.
-		keys <- struct{}{}
-		<-ctx.Done()
-		return "", ctx.Err()
+	// acme has a cached token; beta needs the browser.
+	silentToken = func(_ context.Context, session, _ string) (string, bool) { return "token", session == "acme" }
+	var asked, signedIn []string
+	answer := false
+	confirmSignIn = func(s awsconfig.SSOSession) bool {
+		asked = append(asked, s.Name)
+		return answer
+	}
+	login = func(_ context.Context, session, _, _ string) (string, error) {
+		signedIn = append(signedIn, session)
+		return "token", nil
 	}
 
 	stderr, err := syncAll(t)
 	if err == nil {
-		t.Error("sync should fail when a sign-in is skipped")
+		t.Error("sync should fail when a sign-in is declined")
 	}
-	if !strings.Contains(stderr, "beta: sync failed: sign-in skipped") {
+	if !strings.Contains(stderr, "beta: sync failed: sign-in skipped") || !strings.Contains(stderr, "delete its [sso-session beta] block") {
 		t.Errorf("stderr doesn't report the skip:\n%s", stderr)
+	}
+	if len(asked) != 1 || asked[0] != "beta" {
+		t.Errorf("asked about %v, want only beta (acme's token is cached)", asked)
+	}
+	if len(signedIn) != 0 {
+		t.Errorf("a declined sign-in opened the browser: %v", signedIn)
 	}
 	if _, ok := awsconfig.ProfileInfo("acme-prod-Admin"); !ok {
 		t.Error("the other session wasn't synced")
 	}
 	if _, ok := awsconfig.ProfileInfo("beta-prod-Admin"); ok {
-		t.Error("the skipped session was synced")
-	}
-	if notes["beta"] != " — press Enter to skip this session" {
-		t.Errorf("sign-in note = %q", notes["beta"])
+		t.Error("the declined session was synced")
 	}
 
-	// Without a terminal on stdin there is nothing to press, and no note.
-	enterKeys = func() <-chan struct{} { return nil }
-	acquireToken = func(ctx context.Context, session, _, _ string) (string, error) {
-		notes[session] = sso.SignInNote(ctx)
-		return "token", nil
-	}
+	answer = true
 	if stderr, err := syncAll(t); err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
-	if notes["beta"] != "" {
-		t.Errorf("sign-in note without a terminal = %q", notes["beta"])
+	if len(signedIn) != 1 || signedIn[0] != "beta" {
+		t.Errorf("signed in to %v, want beta", signedIn)
+	}
+	if _, ok := awsconfig.ProfileInfo("beta-prod-Admin"); !ok {
+		t.Error("the accepted session wasn't synced")
+	}
+}
+
+func TestAskYesNo(t *testing.T) {
+	cases := map[string]bool{
+		"\n":         true,
+		"y\n":        true,
+		"YES\n":      true,
+		"n\n":        false,
+		" No \n":     false,
+		"maybe\nn\n": false, // asks again
+		"maybe\ny\n": true,
+		"":           false, // end of input
+		"y":          true,  // a last answer without a newline
+	}
+	for in, want := range cases {
+		var out strings.Builder
+		if got := askYesNo(strings.NewReader(in), &out, "Sign in now? [Y/n] "); got != want {
+			t.Errorf("answers %q: got %v, want %v", in, got, want)
+		}
+		if !strings.HasPrefix(out.String(), "Sign in now? [Y/n] ") {
+			t.Errorf("answers %q: wrote %q", in, out.String())
+		}
 	}
 }
 

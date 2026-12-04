@@ -133,27 +133,22 @@ func writeToken(sessionName string, t cachedToken) error {
 // token, else a silent refresh with the cached refresh token, else an
 // interactive login.
 func AcquireToken(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	if tok, ok := ValidToken(sessionName); ok {
-		return tok, nil
-	}
-	if tok, err := Refresh(ctx, sessionName, region); err == nil && tok != "" {
+	if tok, ok := SilentToken(ctx, sessionName, region); ok {
 		return tok, nil
 	}
 	return Login(ctx, sessionName, startURL, region)
 }
 
-type signInNoteKey struct{}
-
-// WithSignInNote returns ctx carrying a note that Login appends to the line it
-// prints before opening the browser, such as how to skip the sign-in.
-func WithSignInNote(ctx context.Context, note string) context.Context {
-	return context.WithValue(ctx, signInNoteKey{}, note)
-}
-
-// SignInNote returns the note WithSignInNote put on ctx, or "".
-func SignInNote(ctx context.Context) string {
-	note, _ := ctx.Value(signInNoteKey{}).(string)
-	return note
+// SilentToken returns a usable access token for a session without a browser:
+// a still-valid cached token, else a refresh with the cached refresh token.
+func SilentToken(ctx context.Context, sessionName, region string) (string, bool) {
+	if tok, ok := ValidToken(sessionName); ok {
+		return tok, true
+	}
+	if tok, err := Refresh(ctx, sessionName, region); err == nil && tok != "" {
+		return tok, true
+	}
+	return "", false
 }
 
 // Login signs in interactively. It uses the authorization-code + PKCE flow (a
@@ -162,7 +157,7 @@ func SignInNote(ctx context.Context) string {
 func Login(ctx context.Context, sessionName, startURL, region string) (string, error) {
 	// The browser comes up over the terminal, so say which portal it is for
 	// before it does.
-	fmt.Fprintf(os.Stderr, "%s: signing in (%s)%s\n", sessionName, startURL, SignInNote(ctx))
+	fmt.Fprintf(os.Stderr, "%s: signing in (%s)\n", sessionName, startURL)
 	if os.Getenv("AWS_USE_DEVICE_AUTH") != "" {
 		return loginDeviceCode(ctx, sessionName, startURL, region)
 	}
