@@ -96,6 +96,6 @@ func repickGone(ctx context.Context, s awsconfig.SSOSession, gone awsconfig.Prof
 	if err != nil {
 		return awsconfig.Profile{}, err
 	}
-	currentFirst(roles)
+	orderRoles(roles)
 	return pickRole(roles, search, len(sessions) > 1)
 }

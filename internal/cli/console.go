@@ -99,6 +99,7 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 	if err != nil {
 		return fmt.Errorf("cannot build a console link for session %q: %w", session.Name, err)
 	}
+	recordUse(ar)
 
 	if opts.printOnly {
 		fmt.Println(link)
