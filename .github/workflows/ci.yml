@@ -135,6 +135,7 @@ jobs:
           IFS=: read -ra dirs <<<"$PATH"
           for d in "${dirs[@]}"; do
             for f in "$d"/*; do
+              [ -e "$f" ] || continue # an empty or missing PATH entry
               n=${f##*/}
               [ "$n" = gh ] || [ -e "$nogh/$n" ] || ln -s "$f" "$nogh/$n"
             done
