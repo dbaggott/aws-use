@@ -1,0 +1,512 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/dbaggott/aws-use/internal/awsconfig"
+	"github.com/dbaggott/aws-use/internal/sso"
+	"gopkg.in/ini.v1"
+)
+
+// prompt is one askText call a test saw.
+type prompt struct {
+	title, value string
+	rejected     []string // answers validate turned down, in order
+}
+
+// prompts stubs askText and makes the terminal interactive. Each title takes
+// its answers in order; an answer validate rejects is recorded and the next
+// one tried, as the form re-asks. An empty answer takes the field's value.
+func prompts(t *testing.T, answers map[string][]string) *[]prompt {
+	t.Helper()
+	interactive = func() bool { return true }
+	var seen []prompt
+	askText = func(title, value, _ string, validate func(string) error) (string, error) {
+		p := prompt{title: title, value: value}
+		defer func() { seen = append(seen, p) }()
+		queue := answers[title]
+		for len(queue) > 0 {
+			a := queue[0]
+			queue = queue[1:]
+			answers[title] = queue
+			if a == "" {
+				a = value
+			}
+			if err := validate(a); err != nil {
+				p.rejected = append(p.rejected, a)
+				continue
+			}
+			return a, nil
+		}
+		t.Errorf("prompt %q ran out of answers (value %q, rejected %q)", title, value, p.rejected)
+		return "", errors.New("no answer")
+	}
+	return &seen
+}
+
+func titles(ps []prompt) []string {
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.title)
+	}
+	return out
+}
+
+func readConfig(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(awsconfig.Path())
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+const (
+	titleURL    = "AWS access portal start URL"
+	titleRegion = "SSO region"
+	titleName   = "Session name"
+)
+
+func TestSyncStartURLAddsThePortal(t *testing.T) {
+	writeConfig(t, "")
+	acmeAPI, _, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	seen := prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleName: {""}})
+
+	stderr, err := syncAll(t, "https://acme.awsapps.com/start")
+	if err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if got := titles(*seen); !reflect.DeepEqual(got, []string{titleRegion, titleName}) {
+		t.Errorf("prompted %q", got)
+	}
+	if (*seen)[1].value != "acme" {
+		t.Errorf("session name defaulted to %q, want acme", (*seen)[1].value)
+	}
+
+	f, err := ini.Load(awsconfig.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocks []string
+	for _, sec := range f.Sections() {
+		if strings.HasPrefix(sec.Name(), "sso-session ") {
+			blocks = append(blocks, sec.Name())
+		}
+	}
+	if !reflect.DeepEqual(blocks, []string{"sso-session acme"}) {
+		t.Fatalf("session blocks %q", blocks)
+	}
+	sec := f.Section("sso-session acme")
+	want := []string{"sso_start_url", "sso_region", "sso_registration_scopes", "aws_use_synced"}
+	if got := sec.KeyStrings(); !reflect.DeepEqual(got, want) {
+		t.Errorf("keys %q, want %q", got, want)
+	}
+	if sec.Key("sso_start_url").String() != "https://acme.awsapps.com/start" ||
+		sec.Key("sso_region").String() != "us-east-1" ||
+		sec.Key("sso_registration_scopes").String() != "sso:account:access" {
+		t.Errorf("block %v", sec.KeysHash())
+	}
+	if p := mustProfile(t, "acme-prod-Admin"); p.SSOSession != "acme" || !p.Managed {
+		t.Errorf("profile %+v", p)
+	}
+}
+
+func TestSyncStartURLOfAConfiguredSession(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, _, tr := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	seen := prompts(t, map[string][]string{})
+
+	if stderr, err := syncAll(t, "https://acme.awsapps.com/start/"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if len(*seen) != 0 {
+		t.Errorf("prompted %q", titles(*seen))
+	}
+	sessions, _ := awsconfig.SSOSessions()
+	if len(sessions) != 2 || sessions[0].Synced == "" || sessions[1].Synced != "" ||
+		sessions[0].StartURL != "https://acme.awsapps.com/start" {
+		t.Errorf("sessions %+v", sessions)
+	}
+	if tr.listAccounts != 1 {
+		t.Errorf("synced %d sessions, want acme only", tr.listAccounts)
+	}
+}
+
+func TestSyncStartURLNameTaken(t *testing.T) {
+	writeConfig(t, twoPortals)
+	_, betaAPI, _ := stubAWS(t)
+	betaAPI.grant("333333333333", "other-prod", "Admin")
+	before := readConfig(t)
+	seen := prompts(t, map[string][]string{
+		titleRegion: {""},
+		titleName:   {"", "Acme", "other"},
+	})
+
+	stderr, err := syncAll(t, "https://acme.portal.us-west-2.app.aws/start")
+	if err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	name := (*seen)[1]
+	if name.value != "acme" || !reflect.DeepEqual(name.rejected, []string{"acme", "Acme"}) {
+		t.Errorf("name prompt %+v", name)
+	}
+	if err := validateSessionName("ACME", []awsconfig.SSOSession{{Name: "acme", StartURL: "https://acme.awsapps.com/start"}}); err == nil ||
+		!strings.Contains(err.Error(), "already exists") {
+		t.Errorf("taken name: %v", err)
+	}
+	after := readConfig(t)
+	acmeBlock := before[:strings.Index(before, "[sso-session beta]")]
+	if !strings.HasPrefix(after, acmeBlock) {
+		t.Errorf("acme's block changed:\n%s", after)
+	}
+	sessions, _ := awsconfig.SSOSessions()
+	if len(sessions) != 3 || sessions[2].Name != "other" || sessions[2].Region != "us-west-2" {
+		t.Errorf("sessions %+v", sessions)
+	}
+}
+
+func TestPortalRegion(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://d-1234567890.portal.us-east-2.app.aws":       "us-east-2",
+		"https://d-1234567890.portal.eu-west-1.app.aws/start": "eu-west-1",
+		"https://acme.awsapps.com/start":                      "",
+		"https://portal.us-east-2.app.aws":                    "",
+	} {
+		u, _ := url.Parse(in)
+		if got := portalRegion(u); got != want {
+			t.Errorf("portalRegion(%s) = %q, want %q", in, got, want)
+		}
+	}
+	if validateRegion("") == nil {
+		t.Error("an empty region was accepted")
+	}
+	for _, bad := range []string{"http://acme.awsapps.com/start", "acme.awsapps.com", "https://"} {
+		if validateStartURL(bad) == nil {
+			t.Errorf("start URL %q was accepted", bad)
+		}
+	}
+}
+
+func TestSyncStartURLCollisionWarns(t *testing.T) {
+	writeConfig(t, `[sso-session acme]
+sso_start_url = https://acme.awsapps.com/start
+sso_region = us-east-1
+`)
+	acmeAPI, betaAPI, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "prod", "Admin")
+	betaAPI.grant("333333333333", "prod", "Admin")
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	prompts(t, map[string][]string{titleRegion: {"us-west-2"}, titleName: {""}})
+
+	stderr, err := syncAll(t, "https://beta.awsapps.com/start")
+	if err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if p := mustProfile(t, "prod-Admin"); p.SSOSession != "acme" || p.AccountID != "111111111111" {
+		t.Errorf("acme's block changed: %+v", p)
+	}
+	if !strings.Contains(stderr, "warning: skipped beta prod (333333333333) Admin") ||
+		!strings.Contains(stderr, "add {session} to AWS_USE_PROFILE_TEMPLATE") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+}
+
+func use(args ...string) func() error {
+	return func() error { return runUse(context.Background(), args) }
+}
+
+func consoleCmd(args ...string) func() error {
+	return func() error { return runConsole(context.Background(), args, consoleOpts{printOnly: true}) }
+}
+
+func TestFirstUseOnboards(t *testing.T) {
+	for name, cmd := range map[string]func() error{"switch": use(), "ls": ls, "console": consoleCmd("prod")} {
+		t.Run(name, func(t *testing.T) {
+			writeConfig(t, "")
+			acmeAPI, _, _ := stubAWS(t)
+			acmeAPI.grant("111111111111", "acme-prod", "Admin")
+			seen := prompts(t, map[string][]string{
+				titleURL: {"https://acme.awsapps.com/start"}, titleRegion: {"us-east-1"}, titleName: {""},
+			})
+			out, stderr, err := capture(t, cmd)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, stderr)
+			}
+			if got := titles(*seen); !reflect.DeepEqual(got, []string{titleURL, titleRegion, titleName}) {
+				t.Errorf("prompted %q", got)
+			}
+			if !strings.Contains(out, map[string]string{
+				"switch":  "export AWS_PROFILE=acme-prod-Admin\n",
+				"ls":      "acme-prod (111111111111)",
+				"console": "111111111111",
+			}[name]) {
+				t.Errorf("stdout %q", out)
+			}
+			if name == "switch" && out != "export AWS_PROFILE=acme-prod-Admin\n" {
+				t.Errorf("stdout holds more than the export: %q", out)
+			}
+		})
+	}
+}
+
+// unsyncedPortals is twoPortals with acme synced and beta never synced.
+func unsyncedPortals(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
+	t.Helper()
+	writeConfig(t, twoPortals)
+	acmeAPI, betaAPI, tr = stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	betaAPI.grant("333333333333", "beta-prod", "Admin")
+	if stderr, err := syncAll(t, "acme"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	return acmeAPI, betaAPI, tr
+}
+
+func TestFirstUseSyncsAnUnsyncedSession(t *testing.T) {
+	for name, cmd := range map[string]func() error{"switch": use("beta"), "ls": ls, "console": consoleCmd("beta", "prod")} {
+		t.Run(name, func(t *testing.T) {
+			unsyncedPortals(t)
+			prompts(t, map[string][]string{})
+			out, stderr, err := capture(t, cmd)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, stderr)
+			}
+			if !strings.Contains(stderr, "beta:\n  added    beta-prod-Admin\n") {
+				t.Errorf("beta wasn't synced first:\n%s", stderr)
+			}
+			if !strings.Contains(out, map[string]string{
+				"switch": "export AWS_PROFILE=beta-prod-Admin\n", "ls": "beta-prod (333333333333)", "console": "333333333333",
+			}[name]) {
+				t.Errorf("stdout %q", out)
+			}
+			if name == "switch" && out != "export AWS_PROFILE=beta-prod-Admin\n" {
+				t.Errorf("stdout holds more than the export: %q", out)
+			}
+		})
+	}
+}
+
+func TestConsoleOnTheActiveProfileNeverSyncs(t *testing.T) {
+	writeConfig(t, twoPortals+
+		"\n[profile beta-prod-Admin]\nsso_session = beta\nsso_account_id = 333333333333\nsso_role_name = Admin\nregion = us-west-2\naws_use_managed = true\naws_use_account_name = beta-prod\n")
+	_, _, tr := stubAWS(t)
+	seen := prompts(t, map[string][]string{})
+	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+		t.Errorf("signed in to %s", session)
+		return "", sso.NoToken
+	}
+	t.Setenv("AWS_PROFILE", "beta-prod-Admin")
+
+	out, stderr, err := capture(t, consoleCmd())
+	if err != nil || !strings.Contains(out, "333333333333") {
+		t.Errorf("console: %q, %v\n%s", out, err, stderr)
+	}
+	if len(*seen) != 0 || tr.calls() != 0 {
+		t.Errorf("prompted %q, made %d SSO calls", titles(*seen), tr.calls())
+	}
+}
+
+func TestFirstUseSyncScope(t *testing.T) {
+	t.Run("a switch onto acme leaves beta alone", func(t *testing.T) {
+		_, _, tr := unsyncedPortals(t)
+		prompts(t, map[string][]string{})
+		tr.listAccounts = 0
+		silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+			t.Errorf("signed in to %s", session)
+			return "", sso.NoToken
+		}
+		out, _, err := capture(t, use("acme"))
+		if err != nil || out != "export AWS_PROFILE=acme-prod-Admin\n" || tr.listAccounts != 0 {
+			t.Errorf("switch: %q, %v, %d discoveries", out, err, tr.listAccounts)
+		}
+		if sessions, _ := awsconfig.SSOSessions(); sessions[1].Synced != "" {
+			t.Error("beta was synced")
+		}
+	})
+	t.Run("a switch onto beta fails with its sync", func(t *testing.T) {
+		_, betaAPI, _ := unsyncedPortals(t)
+		prompts(t, map[string][]string{})
+		betaAPI.fail = errors.New("portal unreachable")
+		out, stderr, err := capture(t, use("beta"))
+		if err == nil || !strings.Contains(err.Error(), "sync failed for beta") || out != "" {
+			t.Errorf("switch: %q, %v", out, err)
+		}
+		if !strings.Contains(stderr, "beta: sync failed: ") || !strings.Contains(stderr, "portal unreachable") {
+			t.Errorf("stderr:\n%s", stderr)
+		}
+	})
+	t.Run("ls lists acme when beta's sync fails", func(t *testing.T) {
+		_, betaAPI, _ := unsyncedPortals(t)
+		prompts(t, map[string][]string{})
+		betaAPI.fail = errors.New("portal unreachable")
+		out, stderr, err := capture(t, ls)
+		if err == nil {
+			t.Error("ls should exit non-zero")
+		}
+		if !strings.Contains(out, "acme-prod (111111111111)") || strings.Contains(out, "beta") {
+			t.Errorf("stdout:\n%s", out)
+		}
+		if !strings.Contains(stderr, "beta: sync failed") {
+			t.Errorf("stderr:\n%s", stderr)
+		}
+	})
+}
+
+// declineBeta has beta need a browser sign-in, which is declined, and keeps
+// its portal when asked.
+func declineBeta(t *testing.T) *[]string {
+	t.Helper()
+	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+		if session == "beta" {
+			return "", sso.NoToken
+		}
+		return "token", sso.Cached
+	}
+	return answers(t, map[string]bool{"beta: sign-in needed": false, "Remove portal beta": false})
+}
+
+func TestDeclinedFirstUseSync(t *testing.T) {
+	for name, cmd := range map[string]func() error{"switch": use("beta"), "console": consoleCmd("beta")} {
+		t.Run(name, func(t *testing.T) {
+			unsyncedPortals(t)
+			prompts(t, map[string][]string{})
+			asked := declineBeta(t)
+			out, stderr, err := capture(t, cmd)
+			if err == nil || out != "" {
+				t.Errorf("%q, %v; want no stdout and an error", out, err)
+			}
+			if !strings.Contains(stderr, "beta: skipped (sign-in declined)\n") {
+				t.Errorf("stderr:\n%s", stderr)
+			}
+			if len(*asked) != 2 || !strings.HasPrefix((*asked)[1], "Remove portal beta") {
+				t.Errorf("asked %q", *asked)
+			}
+		})
+	}
+	t.Run("ls", func(t *testing.T) {
+		unsyncedPortals(t)
+		prompts(t, map[string][]string{})
+		declineBeta(t)
+		out, stderr, err := capture(t, ls)
+		if err != nil {
+			t.Errorf("a declined session made ls fail: %v", err)
+		}
+		if !strings.Contains(out, "acme-prod (111111111111)") || strings.Contains(out, "beta") ||
+			!strings.Contains(stderr, "beta: skipped (sign-in declined)\n") {
+			t.Errorf("stdout:\n%s\nstderr:\n%s", out, stderr)
+		}
+	})
+}
+
+// declineNewPortal has every session need a browser sign-in, which is
+// declined; any other question fails the test.
+func declineNewPortal(t *testing.T) *[]string {
+	t.Helper()
+	silentToken = func(context.Context, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
+	return answers(t, map[string]bool{"acme: sign-in needed": false})
+}
+
+func TestDeclinedAddWritesNothing(t *testing.T) {
+	t.Run("sync <start-url>", func(t *testing.T) {
+		writeConfig(t, "# mine\n[profile mine]\nregion = us-east-1\n")
+		stubAWS(t)
+		before := readConfig(t)
+		prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleName: {""}})
+		asked := declineNewPortal(t)
+		stderr, err := syncAll(t, "https://acme.awsapps.com/start")
+		if err != nil {
+			t.Errorf("sync: %v", err)
+		}
+		if readConfig(t) != before {
+			t.Errorf("config changed:\n%s", readConfig(t))
+		}
+		if len(*asked) != 1 || !strings.Contains(stderr, "acme: skipped (sign-in declined)\n") {
+			t.Errorf("asked %q; stderr:\n%s", *asked, stderr)
+		}
+	})
+	for name, cmd := range map[string]func() error{"switch": use(), "console": consoleCmd(), "ls": ls} {
+		t.Run("onboarding "+name, func(t *testing.T) {
+			writeConfig(t, "")
+			stubAWS(t)
+			prompts(t, map[string][]string{
+				titleURL: {"https://acme.awsapps.com/start"}, titleRegion: {"us-east-1"}, titleName: {""},
+			})
+			declineNewPortal(t)
+			out, _, err := capture(t, cmd)
+			if readConfig(t) != "" {
+				t.Errorf("config written:\n%s", readConfig(t))
+			}
+			if out != "" {
+				t.Errorf("stdout %q", out)
+			}
+			if name == "ls" && err != nil {
+				t.Errorf("ls: %v; want exit 0", err)
+			}
+			if name != "ls" && !errors.Is(err, errNoPortalAdded) {
+				t.Errorf("%s: %v; want %v", name, err, errNoPortalAdded)
+			}
+		})
+	}
+}
+
+func TestAddCreatesTheConfigDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".aws", "config")
+	t.Setenv("AWS_CONFIG_FILE", path)
+	acmeAPI, _, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleName: {""}})
+	if stderr, err := syncAll(t, "https://acme.awsapps.com/start"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestSyncWithNoPortals(t *testing.T) {
+	writeConfig(t, "")
+	stubAWS(t)
+	_, err := syncAll(t)
+	if err == nil || !strings.Contains(err.Error(), "`aws-use sync <start-url>`") || strings.Contains(err.Error(), "aws configure sso") {
+		t.Errorf("sync: %v", err)
+	}
+}
+
+func TestWithoutATerminalNothingPrompts(t *testing.T) {
+	// stubAWS leaves the terminal non-interactive, and fails the test on any
+	// prompt or question.
+	for name, cmd := range map[string]func() error{"switch": use(), "ls": ls, "console": consoleCmd("prod")} {
+		t.Run("no sessions "+name, func(t *testing.T) {
+			writeConfig(t, "")
+			stubAWS(t)
+			_, _, err := capture(t, cmd)
+			if err == nil || !strings.Contains(err.Error(), "`aws-use sync <start-url>`") {
+				t.Errorf("%v", err)
+			}
+		})
+	}
+	for name, cmd := range map[string]func() error{"switch": use("beta"), "ls": ls, "console": consoleCmd("beta")} {
+		t.Run("unsynced "+name, func(t *testing.T) {
+			unsyncedPortals(t)
+			_, stderr, err := capture(t, cmd)
+			if err == nil || !strings.Contains(err.Error()+stderr, "`aws-use sync beta`") {
+				t.Errorf("%v\n%s", err, stderr)
+			}
+		})
+	}
+}

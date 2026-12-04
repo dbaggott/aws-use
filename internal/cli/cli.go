@@ -49,7 +49,9 @@ like "prd" works too, though an abbreviation always opens the picker to confirm.
 "aws-use sync" discovers everything your SSO sessions can assume and writes a
 ~/.aws/config profile for each account/role, so the switch, "ls" and "current"
 read that local catalog instead of asking AWS; run "aws-use sync" again when
-your access changes. aws-use *selects* the account/role by setting AWS_PROFILE
+your access changes. With no portal set up yet, the first run asks for your
+AWS access portal's start URL and adds it; "aws-use sync <start-url>" adds
+another. aws-use *selects* the account/role by setting AWS_PROFILE
 to its SSO-backed profile — it does not assume the role or
 fetch credentials itself; your AWS CLI, SDKs, and Terraform resolve those from
 the profile on demand (signing you in automatically when the token has expired).
