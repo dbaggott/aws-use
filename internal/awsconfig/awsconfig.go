@@ -153,6 +153,27 @@ func profiles(f *ini.File) []Profile {
 	return out
 }
 
+// SSOProfiles returns every profile block backed by an [sso-session], managed
+// or not, [default] included, in file order.
+func SSOProfiles() ([]Profile, error) {
+	f, err := load()
+	if err != nil {
+		return nil, err
+	}
+	var out []Profile
+	if sec, err := f.GetSection("default"); err == nil {
+		if p := profileFrom("default", sec); p.SSOSession != "" {
+			out = append(out, p)
+		}
+	}
+	for _, p := range profiles(f) {
+		if p.SSOSession != "" {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 // ManagedProfiles returns the account/role catalog: every profile block
 // `aws-use sync` owns, in SortProfiles order.
 func ManagedProfiles() ([]Profile, error) {

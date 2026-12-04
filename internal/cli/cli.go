@@ -110,6 +110,7 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 			RunE:    func(cmd *cobra.Command, args []string) error { return runCurrent() },
 		},
 		newConsoleCmd(),
+		newLogoutCmd(),
 		// Hidden from help/completion (still runnable): setup you do once, and the
 		// hook is already documented in the long description, README, and caveats.
 		&cobra.Command{

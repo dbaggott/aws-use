@@ -264,10 +264,12 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 	}
 }
 
-// Client is the part of the SSO API aws-use uses: discovery and the role check.
+// Client is the part of the SSO API aws-use uses: discovery, the role check
+// and logout.
 type Client interface {
 	DiscoveryClient
 	RoleCredentialsClient
+	LogoutClient
 }
 
 // DiscoveryClient is the part of the SSO API discovery uses.
@@ -537,12 +539,16 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 	return ct.AccessToken, nil
 }
 
+// errNoRefreshToken is Refresh's error when the cache holds no refresh token,
+// or no client registration to use one with.
+var errNoRefreshToken = errors.New("no refresh token")
+
 // Refresh mints a new access token from the cached refresh token (no browser)
 // and updates the cache. Errors if there's no usable refresh token.
 func Refresh(ctx context.Context, sessionName, region string) (string, error) {
 	ct, ok := loadToken(sessionName)
 	if !ok || ct.RefreshToken == "" || ct.ClientID == "" || ct.ClientSecret == "" {
-		return "", errors.New("no refresh token")
+		return "", errNoRefreshToken
 	}
 	cfg, err := clientConfig(region)
 	if err != nil {

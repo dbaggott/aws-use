@@ -17,7 +17,7 @@ const shellHookFmt = `# aws-use shell hook. Add to your ~/.zshrc or ~/.bashrc:
 #   eval "$(aws-use shellenv)"
 aws-use() {
   case "${1:-}" in
-    ls|sync|console|open|current|shellenv|version|completion|help|-h|--help|--version|__complete*)
+    ls|sync|console|open|current|logout|shellenv|version|completion|help|-h|--help|--version|__complete*)
       command %[1]s "$@"
       ;;
     *)

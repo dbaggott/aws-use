@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,24 +43,28 @@ computes for a role: then sync sets its SSO keys and manages it from then on.`,
                           add the acme portal`,
 		GroupID:           "core",
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: completeSession,
+		ValidArgsFunction: completeSessions(1),
 		RunE:              func(cmd *cobra.Command, args []string) error { return runSync(cmd.Context(), args) },
 	}
 }
 
-// completeSession offers the configured session names for `sync`'s one argument.
-func completeSession(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	sessions, err := awsconfig.SSOSessions()
-	if err != nil || len(args) > 0 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-	var out []string
-	for _, s := range sessions {
-		if strings.HasPrefix(s.Name, toComplete) {
-			out = append(out, s.Name)
+// completeSessions completes session names for a command taking up to max of
+// them (max < 0: any number), leaving out the ones already given.
+func completeSessions(max int) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		sessions, err := awsconfig.SSOSessions()
+		if err != nil || (max >= 0 && len(args) >= max) {
+			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
+		var out []string
+		for _, s := range sessions {
+			given := slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(a, s.Name) })
+			if strings.HasPrefix(s.Name, toComplete) && !given {
+				out = append(out, s.Name)
+			}
+		}
+		return out, cobra.ShellCompDirectiveNoFileComp
 	}
-	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
 func runSync(ctx context.Context, args []string) error {
@@ -78,17 +83,25 @@ func runSync(ctx context.Context, args []string) error {
 		return syncSessions(ctx, sessions)
 	}
 
-	arg := args[0]
+	s, err := sessionNamed(sessions, args[0])
+	if err != nil {
+		return err
+	}
+	return syncSessions(ctx, []awsconfig.SSOSession{s})
+}
+
+// sessionNamed finds the configured session named arg, ignoring case.
+func sessionNamed(sessions []awsconfig.SSOSession, arg string) (awsconfig.SSOSession, error) {
 	for _, s := range sessions {
 		if strings.EqualFold(s.Name, arg) {
-			return syncSessions(ctx, []awsconfig.SSOSession{s})
+			return s, nil
 		}
 	}
 	names := make([]string, len(sessions))
 	for i, s := range sessions {
 		names[i] = s.Name
 	}
-	return fmt.Errorf("no session named %q; configured sessions: %s", arg, strings.Join(names, ", "))
+	return awsconfig.SSOSession{}, fmt.Errorf("no session named %q; configured sessions: %s", arg, strings.Join(names, ", "))
 }
 
 // newSSOClient is sso.NewClient, swapped out by tests.

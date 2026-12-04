@@ -62,6 +62,17 @@ type stubSSO struct {
 	checks []*ssoapi.GetRoleCredentialsInput
 	check  func(s *stubSSO, in *ssoapi.GetRoleCredentialsInput) error
 	hang   bool // GetRoleCredentials waits for its context to end
+	// logouts records the access token of each Logout call; logoutErr answers
+	// them.
+	logouts   []string
+	logoutErr error
+}
+
+func (s *stubSSO) Logout(_ context.Context, in *ssoapi.LogoutInput, _ ...func(*ssoapi.Options)) (*ssoapi.LogoutOutput, error) {
+	s.tr.mu.Lock()
+	defer s.tr.mu.Unlock()
+	s.logouts = append(s.logouts, aws.ToString(in.AccessToken))
+	return &ssoapi.LogoutOutput{}, s.logoutErr
 }
 
 // errRoleGone is the generic API error the portal returns for an account and
@@ -544,13 +555,17 @@ func TestAskYesNo(t *testing.T) {
 	}
 }
 
-func TestCompleteSession(t *testing.T) {
+func TestCompleteSessions(t *testing.T) {
 	writeConfig(t, twoPortals)
-	if got, _ := completeSession(nil, nil, "a"); !reflect.DeepEqual(got, []string{"acme"}) {
+	one, many := completeSessions(1), completeSessions(-1)
+	if got, _ := one(nil, nil, "a"); !reflect.DeepEqual(got, []string{"acme"}) {
 		t.Errorf("completions for a: %v", got)
 	}
-	if got, _ := completeSession(nil, []string{"acme"}, ""); len(got) != 0 {
+	if got, _ := one(nil, []string{"acme"}, ""); len(got) != 0 {
 		t.Errorf("a second argument was offered %v", got)
+	}
+	if got, _ := many(nil, []string{"acme"}, ""); !reflect.DeepEqual(got, []string{"beta"}) {
+		t.Errorf("after acme: %v, want only beta", got)
 	}
 }
 
