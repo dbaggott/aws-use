@@ -91,6 +91,7 @@ func TestURLRejectsUnusableInputs(t *testing.T) {
 		{"destination with a port", "https://example.awsapps.com/start", "123456789012", "Admin", "https://console.aws.amazon.com:8443/"},
 		{"destination with a trailing dot", "https://example.awsapps.com/start", "123456789012", "Admin", "https://console.aws.amazon.com./"},
 		{"destination with userinfo", "https://example.awsapps.com/start", "123456789012", "Admin", "https://console.aws.amazon.com@example.com/"},
+		{"destination with credentials", "https://example.awsapps.com/start", "123456789012", "Admin", "https://u:p@console.aws.amazon.com/"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

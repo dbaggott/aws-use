@@ -113,6 +113,9 @@ func validateDestination(destination string) error {
 	if u.Scheme != "https" || u.Host == "" {
 		return fmt.Errorf("destination %q must be an absolute https console URL", destination)
 	}
+	if u.User != nil {
+		return fmt.Errorf("destination %q must not carry a user name or password", destination)
+	}
 	if u.Port() == "" && isConsoleHost(u.Hostname()) {
 		return nil
 	}
