@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -46,7 +47,7 @@ so you can see precisely what was attempted.`,
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeFilter,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runConsole(args, opts)
+			return runConsole(cmd.Context(), args, opts)
 		},
 	}
 	f := cmd.Flags()
@@ -62,16 +63,18 @@ so you can see precisely what was attempted.`,
 // link that signs in to the AWS console as it. It never touches AWS_PROFILE —
 // opening the console for one account while your shell points at another is a
 // normal thing to want.
-func runConsole(query []string, opts consoleOpts) error {
-	sessions, err := awsconfig.SSOSessions()
+func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
+	// With no session configured the active AWS_PROFILE can't be resolved, so
+	// every path reads the catalog and onboarding comes first.
+	sessions, err := portals(ctx)
 	if err != nil {
 		return err
 	}
 	if len(sessions) == 0 {
-		return fmt.Errorf("no [sso-session] blocks in %s — run `aws configure sso` first", awsconfig.Path())
+		return errNoPortalAdded
 	}
 
-	session, ar, err := consoleTarget(sessions, query)
+	session, ar, err := consoleTarget(ctx, sessions, query)
 	if err != nil {
 		return err
 	}
@@ -107,9 +110,10 @@ func runConsole(query []string, opts consoleOpts) error {
 
 // consoleTarget picks the account/role to open. With no filter words it uses the
 // active AWS_PROFILE; anything else (no profile set, a non-SSO profile, filter
-// words given) falls through to the same catalog pick the switch uses. Neither
-// needs a token or the network.
-func consoleTarget(sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
+// words given) falls through to the same catalog pick the switch uses, which
+// syncs the session first if it never has been synced. Otherwise neither needs
+// a token or the network.
+func consoleTarget(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
 	if len(query) == 0 {
 		session, ar, why := activeTarget(sessions)
 		if why == "" {
@@ -119,7 +123,7 @@ func consoleTarget(sessions []awsconfig.SSOSession, query []string) (awsconfig.S
 		// the outside "aws-use console" not using AWS_PROFILE looks like a bug.
 		fmt.Fprintf(os.Stderr, "aws-use: %s — pick an account/role instead\n", why)
 	}
-	return resolveRole(sessions, query)
+	return resolveRole(ctx, sessions, query)
 }
 
 // activeTarget resolves AWS_PROFILE to a session and account/role. The third
