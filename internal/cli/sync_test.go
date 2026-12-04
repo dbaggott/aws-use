@@ -224,7 +224,7 @@ func TestSyncReportsChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "acme: signed in (cached token)\nacme: no changes\nbeta: signed in (cached token)\nbeta: no changes\n"; stderr != want {
+	if want := "acme: signed in (cached token)\nacme: synced (no changes needed)\nbeta: signed in (cached token)\nbeta: synced (no changes needed)\n"; stderr != want {
 		t.Errorf("second sync stderr = %q, want %q", stderr, want)
 	}
 
@@ -347,7 +347,7 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 	}
 	want := []string{
 		"beta: sign-in needed (https://beta.awsapps.com/start). Sign in now? [Y/n] ",
-		"Remove portal beta and its 0 aws-use profiles? [y/N] ",
+		"Remove portal beta and its 0 profiles managed by aws-use? [y/N] ",
 	}
 	if !reflect.DeepEqual(*asked, want) {
 		t.Errorf("asked %q, want %q", *asked, want)
@@ -392,7 +392,7 @@ func TestSyncReportsHowEachSessionSignedIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "acme: signed in (cached token)\nacme: no changes\nbeta: signed in (token refreshed)\nbeta: no changes\n"; stderr != want {
+	if want := "acme: signed in (cached token)\nacme: synced (no changes needed)\nbeta: signed in (token refreshed)\nbeta: synced (no changes needed)\n"; stderr != want {
 		t.Errorf("stderr = %q, want %q", stderr, want)
 	}
 }
@@ -415,7 +415,7 @@ func TestSyncDeclineCanRemoveThePortal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
-	if (*asked)[1] != "Remove portal beta and its 1 aws-use profiles? [y/N] " {
+	if (*asked)[1] != "Remove portal beta and its 1 profiles managed by aws-use? [y/N] " {
 		t.Errorf("asked %q", *asked)
 	}
 	sessions, _ := awsconfig.SSOSessions()

@@ -207,7 +207,7 @@ func confirmRemoval(s awsconfig.SSOSession) bool {
 	if err != nil {
 		return false
 	}
-	yes, asked := ask(fmt.Sprintf("Remove portal %s and its %d aws-use profiles? [y/N] ", s.Name, len(profiles)), false)
+	yes, asked := ask(fmt.Sprintf("Remove portal %s and its %d profiles managed by aws-use? [y/N] ", s.Name, len(profiles)), false)
 	return asked && yes
 }
 
@@ -301,7 +301,7 @@ func skipWarning(sk awsconfig.Skip) string {
 // diffReport renders one session's sync changes, or says there were none.
 func diffReport(d awsconfig.Diff) string {
 	if d.Empty() {
-		return d.Session + ": no changes\n"
+		return d.Session + ": synced (no changes needed)\n"
 	}
 	var b strings.Builder
 	b.WriteString(d.Session + ":\n")
