@@ -6,11 +6,11 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.49.0
 	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8
-	github.com/aws/smithy-go v1.28.11
+	github.com/aws/smithy-go v1.28.13
 	github.com/charmbracelet/bubbles v1.0.1
-	github.com/charmbracelet/bubbletea v1.3.10
+	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/huh v1.0.1
-	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/mattn/go-isatty v0.0.24
 	github.com/spf13/cobra v1.10.2
 	gopkg.in/ini.v1 v1.68.0
