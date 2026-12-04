@@ -52,7 +52,7 @@ so you can see precisely what was attempted.`,
 	}
 	f := cmd.Flags()
 	f.StringVarP(&opts.destination, "destination", "d", "",
-		"Console URL to land on (default: the permission set's relay state, else console home)")
+		"Console URL to land on, on console.aws.amazon.com, console.amazonaws-us-gov.com, or a subdomain of either (default: the permission set's relay state, else console home)")
 	f.StringVarP(&opts.region, "region", "r", "", "Land on the console home of this region")
 	f.BoolVarP(&opts.printOnly, "print", "p", false, "Print the link on stdout instead of opening a browser")
 	cmd.MarkFlagsMutuallyExclusive("destination", "region")
