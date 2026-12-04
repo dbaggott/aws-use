@@ -28,14 +28,32 @@ without asking AWS.
 With no argument every session is synced; name a session to sync only that one.
 A sync adds profiles for new roles, renames them when their computed name
 changes (an account rename, or a new AWS_USE_PROFILE_TEMPLATE), and removes the
-ones for roles you no longer have. It only ever changes the profiles it wrote
-itself (marked aws_use_managed = true), and logs in when a session needs it.`,
+ones for roles you no longer have. It changes only the profiles it manages
+(marked aws_use_managed = true), and logs in when a session needs it. A
+profile you wrote yourself is left alone, unless it has exactly the name sync
+computes for a role: then sync sets its SSO keys and manages it from then on.`,
 		Example: `  aws-use sync            sync every session
   aws-use sync dnbg       sync only the dnbg session`,
-		GroupID: "core",
-		Args:    cobra.MaximumNArgs(1),
-		RunE:    func(cmd *cobra.Command, args []string) error { return runSync(cmd.Context(), args) },
+		GroupID:           "core",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeSession,
+		RunE:              func(cmd *cobra.Command, args []string) error { return runSync(cmd.Context(), args) },
 	}
+}
+
+// completeSession offers the configured session names for `sync`'s one argument.
+func completeSession(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	sessions, err := awsconfig.SSOSessions()
+	if err != nil || len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	var out []string
+	for _, s := range sessions {
+		if strings.HasPrefix(s.Name, toComplete) {
+			out = append(out, s.Name)
+		}
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
 func runSync(ctx context.Context, args []string) error {

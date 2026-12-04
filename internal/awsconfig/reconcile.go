@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -88,7 +89,7 @@ func Reconcile(want []SessionRoles, remove []string, now time.Time) (Result, err
 	if _, err := f.WriteTo(&buf); err != nil {
 		return Result{}, err
 	}
-	return res, atomicfile.Write(path, buf.Bytes(), 0o600)
+	return res, atomicfile.Write(path, emptyValueRe.ReplaceAll(buf.Bytes(), []byte(" =")), 0o600)
 }
 
 // Write keys as "key = value", the form `aws configure` writes, rather than
@@ -100,6 +101,10 @@ func init() {
 	ini.PrettyFormat = false
 	ini.PrettyEqual = true
 }
+
+// emptyValueRe matches the space go-ini leaves after the "=" of a key with no
+// value, such as the "s3 =" that heads nested settings; the AWS CLI writes none.
+var emptyValueRe = regexp.MustCompile(`(?m) = $`)
 
 func profileSection(name string) string { return "profile " + name }
 
@@ -235,7 +240,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove []string, now time.Time)
 		case !exists:
 			k := roleKey{p.SSOSession, p.AccountID, p.RoleName}
 			if olds := freed[k]; len(olds) > 0 {
-				f.DeleteSection(profileSection(olds[0]))
+				moveSection(f, profileSection(olds[0]), profileSection(p.Name))
 				freed[k] = olds[1:]
 				d.Renamed = append(d.Renamed, Rename{From: olds[0], To: p.Name})
 			} else {
@@ -279,6 +284,32 @@ func reconcile(f *ini.File, want []SessionRoles, remove []string, now time.Time)
 		res.Diffs = append(res.Diffs, *d)
 	}
 	return res
+}
+
+// moveSection renames a section by recreating it under the new name with every
+// key, nested value and comment, so a renamed profile keeps the user's own
+// settings, then deleting the old one.
+func moveSection(f *ini.File, from, to string) {
+	old, err := f.GetSection(from)
+	if err != nil {
+		return
+	}
+	sec, err := f.NewSection(to)
+	if err != nil {
+		return // only an empty name fails, and a profile name never is empty
+	}
+	sec.Comment = old.Comment
+	for _, k := range old.Keys() {
+		nk, err := sec.NewKey(k.Name(), k.Value())
+		if err != nil {
+			continue // only an empty key name fails, and a parsed key has one
+		}
+		nk.Comment = k.Comment
+		for _, v := range k.NestedValues() {
+			_ = nk.AddNestedValue(v) // fails only without AllowNestedValues, which load sets
+		}
+	}
+	f.DeleteSection(from)
 }
 
 // writeProfile sets p's keys on its block, creating the block if needed. A key

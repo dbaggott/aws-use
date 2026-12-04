@@ -58,7 +58,7 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 | Command | What it does |
 | :--- | :--- |
 | `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match account names, IDs and roles anywhere, ignoring case, or abbreviate them (`prd` for `production`); a word equal to a session name picks that session. A unique match switches immediately, and so does a unique exact one (`acme` over `acme-production`); an abbreviation always opens the picker to confirm. |
-| `aws-use sync [session]` | Discover every account/role your sessions can assume and write a profile for each to `~/.aws/config`, adding, renaming and removing only the profiles it wrote itself. Switching, `ls` and `current` read those profiles, so run it again when your access changes. With a session name, syncs only that session. |
+| `aws-use sync [session]` | Discover every account/role your sessions can assume and write a profile for each to `~/.aws/config`, adding, renaming and removing only the profiles it manages (`aws_use_managed = true`). A profile you wrote yourself is left alone unless it has exactly the name `sync` computes for a role, which `sync` then takes over. Switching, `ls` and `current` read those profiles, so run it again when your access changes. With a session name, syncs only that session. |
 | `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. Alias: `open`. |

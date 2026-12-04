@@ -53,12 +53,22 @@ func Path() string {
 	return filepath.Join(home, ".aws", "config")
 }
 
+// loadOptions read the file the way the AWS CLI does, so writing it back keeps
+// what it holds: "#" and ";" inside a value are part of it, an indented line
+// under a key such as "s3 =" is a nested setting of that key, and quotes are
+// the value's own.
+var loadOptions = ini.LoadOptions{
+	IgnoreInlineComment:     true,
+	AllowNestedValues:       true,
+	PreserveSurroundedQuote: true,
+}
+
 func load() (*ini.File, error) {
 	path := Path()
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return ini.Empty(), nil
 	}
-	f, err := ini.Load(path)
+	f, err := ini.LoadSources(loadOptions, path)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}

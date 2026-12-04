@@ -483,6 +483,16 @@ func TestAskYesNo(t *testing.T) {
 	}
 }
 
+func TestCompleteSession(t *testing.T) {
+	writeConfig(t, twoPortals)
+	if got, _ := completeSession(nil, nil, "a"); !reflect.DeepEqual(got, []string{"acme"}) {
+		t.Errorf("completions for a: %v", got)
+	}
+	if got, _ := completeSession(nil, []string{"acme"}, ""); len(got) != 0 {
+		t.Errorf("a second argument was offered %v", got)
+	}
+}
+
 func TestSyncArguments(t *testing.T) {
 	writeConfig(t, twoPortals)
 	acmeAPI, betaAPI, _ := stubAWS(t)

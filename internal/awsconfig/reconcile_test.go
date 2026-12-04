@@ -179,6 +179,22 @@ func TestReconcileR2(t *testing.T) {
 		}
 	})
 
+	t.Run("a renamed block keeps the user's own settings", func(t *testing.T) {
+		path := writeConfig(t, twoSessions+managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "prod")+
+			"output = json\ns3 =\n  addressing_style = path\n")
+		reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("production-Admin", "111111111111", "production", "Admin"),
+		}})
+		got, _ := os.ReadFile(path)
+		if !strings.Contains(string(got), "[profile production-Admin]\n") ||
+			!strings.Contains(string(got), "output = json\ns3 =\n  addressing_style = path\n") {
+			t.Errorf("renamed block lost settings:\n%s", got)
+		}
+		if p, _ := ProfileInfo("production-Admin"); p.AccountName != "production" || !p.Managed {
+			t.Errorf("renamed block = %+v", p)
+		}
+	})
+
 	t.Run("a template change renames the block", func(t *testing.T) {
 		path := writeConfig(t, twoSessions+managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "prod"))
 		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
@@ -256,6 +272,24 @@ func TestReconcileR2(t *testing.T) {
 		want := "# my own profile\n[profile mine]\nsso_session = acme\nregion = us-east-1\noutput = json\n\n[profile prod-Admin]\n"
 		if !strings.Contains(string(got), want) {
 			t.Errorf("unmarked block's content changed:\n%s", got)
+		}
+	})
+
+	t.Run("an unmarked block's settings survive the rewrite", func(t *testing.T) {
+		hand := "\n[profile tools]\n" +
+			"credential_process = op read item#field --flag;x\n" +
+			"s3 =\n" +
+			"  max_concurrent_requests = 20\n" +
+			"  addressing_style = path\n" +
+			"cli_pager = \"less -R\"\n" +
+			"region = us-east-1\n"
+		path := writeConfig(t, twoSessions+hand)
+		reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		got, _ := os.ReadFile(path)
+		if !strings.Contains(string(got), hand+"\n[profile prod-Admin]\n") {
+			t.Errorf("unmarked block changed:\n%s", got)
 		}
 	})
 
