@@ -99,3 +99,12 @@ func TestEnsureProfileCreatesAndIsIdempotent(t *testing.T) {
 		t.Errorf("idempotent EnsureProfile rewrote the file (mtime changed)")
 	}
 }
+
+// sso_region is built into the sign-in URL's host, so a value that isn't a
+// region code must not get that far.
+func TestSSOSessionsRejectsBadRegion(t *testing.T) {
+	writeConfig(t, "[sso-session bad]\nsso_start_url = https://x.awsapps.com/start\nsso_region = evil.com/#\n")
+	if _, err := SSOSessions(); err == nil || !strings.Contains(err.Error(), "[sso-session bad]") {
+		t.Errorf("SSOSessions() error = %v, want one naming the session", err)
+	}
+}

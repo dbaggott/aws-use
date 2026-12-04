@@ -3,12 +3,15 @@
 package awsconfig
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/dbaggott/aws-use/internal/atomicfile"
+	"github.com/dbaggott/aws-use/internal/region"
 	"gopkg.in/ini.v1"
 )
 
@@ -64,10 +67,16 @@ func SSOSessions() ([]SSOSession, error) {
 		if !ok {
 			continue
 		}
+		name = strings.TrimSpace(name)
+		r := sec.Key("sso_region").String()
+		// The region is built into the SSO sign-in URL's host.
+		if err := region.Validate(r); err != nil {
+			return nil, fmt.Errorf("[sso-session %s] sso_region: %w", name, err)
+		}
 		out = append(out, SSOSession{
-			Name:     strings.TrimSpace(name),
+			Name:     name,
 			StartURL: sec.Key("sso_start_url").String(),
-			Region:   sec.Key("sso_region").String(),
+			Region:   r,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -143,5 +152,9 @@ func EnsureProfile(p Profile) error {
 			return err
 		}
 	}
-	return f.SaveTo(path)
+	var buf bytes.Buffer
+	if _, err := f.WriteTo(&buf); err != nil {
+		return err
+	}
+	return atomicfile.Write(path, buf.Bytes(), 0o600)
 }

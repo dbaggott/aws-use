@@ -1,6 +1,8 @@
 package sso
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,5 +106,48 @@ func TestValidTokenAndWriteRoundTrip(t *testing.T) {
 	}
 	if _, ok := ValidToken("dnbg"); ok {
 		t.Error("malformed token file should be invalid")
+	}
+}
+
+func callback(h http.Handler, query string) int {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/callback?"+query, nil))
+	return rec.Code
+}
+
+func TestCallbackIgnoresWrongState(t *testing.T) {
+	codeCh, errCh := make(chan string, 1), make(chan error, 1)
+	h := callbackHandler("good", codeCh, errCh)
+
+	for _, q := range []string{"state=bad&code=attacker", "state=bad&error=access_denied", "code=nostate"} {
+		if got := callback(h, q); got != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", q, got)
+		}
+	}
+	if len(codeCh) != 0 || len(errCh) != 0 {
+		t.Fatal("a request with the wrong state reached the login")
+	}
+
+	callback(h, "state=good&code=real")
+	if got := <-codeCh; got != "real" {
+		t.Errorf("code = %q, want real", got)
+	}
+}
+
+func TestCallbackDoesNotBlockOnRepeats(t *testing.T) {
+	codeCh, errCh := make(chan string, 1), make(chan error, 1)
+	h := callbackHandler("s", codeCh, errCh)
+	done := make(chan struct{})
+	go func() {
+		for range 3 {
+			callback(h, "state=s&code=c")
+			callback(h, "state=s&error=e")
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("repeated callbacks blocked the handler")
 	}
 }

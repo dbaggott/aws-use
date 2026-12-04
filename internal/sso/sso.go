@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc"
 	oidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
+	"github.com/dbaggott/aws-use/internal/atomicfile"
 	"github.com/dbaggott/aws-use/internal/browser"
 )
 
@@ -120,7 +121,7 @@ func writeToken(sessionName string, t cachedToken) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(cachePath(sessionName), b, 0o600)
+	return atomicfile.Write(cachePath(sessionName), b, 0o600)
 }
 
 // Login runs the device-authorization flow against the session's start URL,
@@ -339,23 +340,7 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 	codeCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
-		qs := r.URL.Query()
-		switch {
-		case qs.Get("error") != "":
-			http.Error(w, "aws-use: sign-in failed: "+qs.Get("error"), http.StatusBadRequest)
-			errCh <- fmt.Errorf("authorization failed: %s", qs.Get("error"))
-		case qs.Get("state") != state:
-			http.Error(w, "aws-use: state mismatch", http.StatusBadRequest)
-			errCh <- errors.New("state mismatch in callback")
-		case qs.Get("code") == "":
-			http.Error(w, "aws-use: no authorization code", http.StatusBadRequest)
-			errCh <- errors.New("no authorization code in callback")
-		default:
-			_, _ = fmt.Fprintln(w, "aws-use: sign-in complete — you can close this window.")
-			codeCh <- qs.Get("code")
-		}
-	})
+	mux.Handle("/oauth/callback", callbackHandler(state, codeCh, errCh))
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	defer func() { _ = srv.Shutdown(context.Background()) }()
@@ -432,6 +417,39 @@ func Refresh(ctx context.Context, sessionName, region string) (string, error) {
 		return "", fmt.Errorf("writing token cache: %w", err)
 	}
 	return ct.AccessToken, nil
+}
+
+// callbackHandler receives the browser's redirect back from the /authorize
+// page. Any local process can reach it, so a request whose state doesn't match
+// is answered and otherwise ignored: it can neither supply the code nor abort
+// the sign-in. Sends never block, so requests after the first matching one
+// can't pin a handler.
+func callbackHandler(state string, codeCh chan<- string, errCh chan<- error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		qs := r.URL.Query()
+		switch {
+		case qs.Get("state") != state:
+			http.Error(w, "aws-use: state mismatch", http.StatusBadRequest)
+		case qs.Get("error") != "":
+			http.Error(w, "aws-use: sign-in failed: "+qs.Get("error"), http.StatusBadRequest)
+			trySend(errCh, fmt.Errorf("authorization failed: %s", qs.Get("error")))
+		case qs.Get("code") == "":
+			http.Error(w, "aws-use: no authorization code", http.StatusBadRequest)
+			trySend(errCh, errors.New("no authorization code in callback"))
+		default:
+			_, _ = fmt.Fprintln(w, "aws-use: sign-in complete — you can close this window.")
+			trySend(codeCh, qs.Get("code"))
+		}
+	}
+}
+
+// trySend delivers v if ch has room and drops it otherwise: only the first
+// callback result is acted on.
+func trySend[T any](ch chan<- T, v T) {
+	select {
+	case ch <- v:
+	default:
+	}
 }
 
 // randURLToken returns n random bytes as an unpadded base64url string — the PKCE
