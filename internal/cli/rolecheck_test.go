@@ -107,6 +107,25 @@ func TestSwitchToAGoneRole(t *testing.T) {
 	if tr.listAccounts != 1 {
 		t.Errorf("re-synced %d sessions, want acme only", tr.listAccounts)
 	}
+	// The reopened picker's choice comes from a fresh catalog: no second check.
+	if tr.getRole != 1 {
+		t.Errorf("%d checks, want 1", tr.getRole)
+	}
+}
+
+func TestSwitchToARefusedRoleStillListed(t *testing.T) {
+	acmeAPI, _, _ := syncedAPIs(t)
+	// The portal refuses the role, but the re-sync still lists it.
+	acmeAPI.check = checkAnswers(errRoleGone)
+	seen := stubPicker(t, "acme-prod-Admin")
+
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err == nil || !strings.Contains(err.Error(), "ReadOnly in acme-prod (111111111111) is still in the catalog after re-syncing acme") || out != "" {
+		t.Errorf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if len(*seen) != 0 {
+		t.Errorf("a picker opened: %+v", *seen)
+	}
 }
 
 func TestSwitchToAGoneRoleCancelled(t *testing.T) {
