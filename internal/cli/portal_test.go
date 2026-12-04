@@ -421,7 +421,7 @@ func TestDeclinedFirstUseSync(t *testing.T) {
 			if err == nil || out != "" {
 				t.Errorf("%q, %v; want no stdout and an error", out, err)
 			}
-			if !strings.Contains(stderr, "beta: skipped (sign-in declined)\n") {
+			if !strings.Contains(stderr, declinedAndKept("beta")) {
 				t.Errorf("stderr:\n%s", stderr)
 			}
 			if len(*asked) != 2 || !strings.HasPrefix((*asked)[1], "Remove portal beta") {
@@ -438,7 +438,7 @@ func TestDeclinedFirstUseSync(t *testing.T) {
 			t.Errorf("a declined session made ls fail: %v", err)
 		}
 		if !strings.Contains(out, "acme-prod (111111111111)") || strings.Contains(out, "beta") ||
-			!strings.Contains(stderr, "beta: skipped (sign-in declined)\n") {
+			!strings.Contains(stderr, declinedAndKept("beta")) {
 			t.Errorf("stdout:\n%s\nstderr:\n%s", out, stderr)
 		}
 	})

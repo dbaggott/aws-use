@@ -116,9 +116,11 @@ var newSSOClient = sso.NewClient
 // them, whichever sync runs.
 //
 // A session whose browser sign-in is declined is skipped rather than failed,
-// and its portal can be removed in the same write. It reports each session's
-// sign-in and changes, each skipped role and each failure on stderr, and fails
-// if any session failed.
+// and its portal can be removed in the same write. A never-synced session
+// declined and kept is stamped aws_use_declined in that write instead, so the
+// automatic sync of switch, console and ls (syncNeverSynced) skips it until
+// one asked for directly succeeds. It reports each session's sign-in and changes, each
+// skipped role and each failure on stderr, and fails if any session failed.
 func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 	return syncOrAdd(ctx, sessions, false)
 }
@@ -137,13 +139,19 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 	tokens := make([]string, len(sessions))
 	how := make([]string, len(sessions))
 	declined := make([]bool, len(sessions))
-	var remove []string
+	recorded := make([]bool, len(sessions))
+	var remove, keptDeclined []string
 	for i, s := range sessions {
 		tokens[i], how[i], failed[i] = signIn(ctx, s)
 		if errors.Is(failed[i], errDeclined) {
 			declined[i] = true
-			if !adding && confirmRemoval(s) {
+			switch {
+			case adding:
+			case confirmRemoval(s):
 				remove = append(remove, s.Name)
+			case s.Synced == "":
+				recorded[i] = true
+				keptDeclined = append(keptDeclined, s.Name)
 			}
 		}
 	}
@@ -169,8 +177,8 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 
 	diffs := map[string]awsconfig.Diff{}
 	var others []awsconfig.Diff // sessions removed from the config earlier
-	if len(want)+len(remove) > 0 {
-		res, err := awsconfig.Reconcile(want, remove, time.Now())
+	if len(want)+len(remove)+len(keptDeclined) > 0 {
+		res, err := awsconfig.Reconcile(want, remove, keptDeclined, time.Now())
 		if err != nil {
 			return err
 		}
@@ -193,6 +201,8 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 	var bad []string
 	for i, s := range sessions {
 		switch {
+		case recorded[i]:
+			fmt.Fprintf(os.Stderr, "%s: skipped (sign-in declined); switch, console and ls will skip it until you run `aws-use sync %s`\n", s.Name, s.Name)
 		case declined[i]:
 			fmt.Fprintf(os.Stderr, "%s: skipped (sign-in declined)\n", s.Name)
 			if d, ok := diffs[s.Name]; ok {

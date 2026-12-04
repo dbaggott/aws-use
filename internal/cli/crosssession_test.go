@@ -136,7 +136,7 @@ func TestSwitchSyncsUnsyncedSessionsFirst(t *testing.T) {
 		prompts(t, map[string][]string{})
 		declineBeta(t)
 		out, stderr, err := capture(t, use())
-		if err != nil || out != "export AWS_PROFILE=acme-prod-Admin\n" || !strings.Contains(stderr, "beta: skipped (sign-in declined)\n") {
+		if err != nil || out != "export AWS_PROFILE=acme-prod-Admin\n" || !strings.Contains(stderr, declinedAndKept("beta")) {
 			t.Errorf("switch: %q, %v\n%s", out, err, stderr)
 		}
 	})
@@ -159,10 +159,10 @@ func TestSwitchSyncsUnsyncedSessionsFirst(t *testing.T) {
 		silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
 		answers(t, map[string]bool{"acme: sign-in needed": false, "beta: sign-in needed": false, "Remove portal": false})
 		out, stderr, err := capture(t, use())
-		if err == nil || !strings.Contains(err.Error(), "sign-in declined for acme, beta") || out != "" {
+		if err == nil || err.Error() != "no session was synced — run `aws-use sync acme` or `aws-use sync beta`" || out != "" {
 			t.Errorf("switch: %q, %v", out, err)
 		}
-		if !strings.Contains(stderr, "acme: skipped (sign-in declined)\n") || !strings.Contains(stderr, "beta: skipped (sign-in declined)\n") {
+		if !strings.Contains(stderr, declinedAndKept("acme")) || !strings.Contains(stderr, declinedAndKept("beta")) {
 			t.Errorf("stderr:\n%s", stderr)
 		}
 	})

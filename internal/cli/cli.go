@@ -251,20 +251,18 @@ func sessionWord(sessions []awsconfig.SSOSession, query []string) (awsconfig.SSO
 }
 
 // syncedSessions returns the sessions whose roles a list spanning every session
-// shows: those `sync` has synced. With a terminal, it first syncs, in one sync,
-// the sessions never synced, leaving out any whose sync fails or whose sign-in
-// is declined, as the sync reports. Without one it syncs nothing, and names each
-// session never synced on stderr. It fails only when no synced session is left.
+// shows: those `sync` has synced. With a terminal, it first syncs the sessions
+// never synced, as syncNeverSynced does, leaving out any whose sync fails or
+// whose sign-in is declined, now or earlier. Without one it syncs nothing, and
+// names each session never synced on stderr. It fails only when no synced
+// session is left.
 func syncedSessions(ctx context.Context, sessions []awsconfig.SSOSession) ([]awsconfig.SSOSession, error) {
 	unsynced := neverSynced(sessions)
 	tty := interactive()
 	var failed error
 	if len(unsynced) > 0 && tty {
-		failed = syncSessions(ctx, unsynced)
-		// The sync stamped each session it synced, and may have removed a
-		// declined one, so the sessions read before it are stale.
 		var err error
-		if sessions, err = awsconfig.SSOSessions(); err != nil {
+		if sessions, failed, err = syncNeverSynced(ctx, sessions); err != nil {
 			return nil, err
 		}
 	}
@@ -285,12 +283,49 @@ func syncedSessions(ctx context.Context, sessions []awsconfig.SSOSession) ([]aws
 	case failed != nil:
 		return nil, failed
 	case tty:
-		return nil, fmt.Errorf("no session was synced (sign-in declined for %s)", strings.Join(sessionNames(unsynced), ", "))
+		return nil, noneSynced(sessions)
 	case len(unsynced) == 1:
 		return nil, notSynced(unsynced[0])
 	default:
 		return nil, fmt.Errorf("sessions %s have not been synced — run `aws-use sync`", strings.Join(sessionNames(unsynced), ", "))
 	}
+}
+
+// syncNeverSynced syncs, in one sync, the sessions never synced, except those
+// whose sign-in was declined earlier and their portal kept (aws_use_declined):
+// it asks nothing about those, and names each on stderr with the command that
+// syncs it. It returns the sessions as the sync left them, and the sync's error.
+func syncNeverSynced(ctx context.Context, sessions []awsconfig.SSOSession) (_ []awsconfig.SSOSession, failed, err error) {
+	var toSync []awsconfig.SSOSession
+	for _, s := range neverSynced(sessions) {
+		if s.Declined != "" {
+			fmt.Fprintf(os.Stderr, "%s: skipped (sign-in declined earlier; run `aws-use sync %s`)\n", s.Name, s.Name)
+		} else {
+			toSync = append(toSync, s)
+		}
+	}
+	if len(toSync) == 0 {
+		return sessions, nil, nil
+	}
+	failed = syncSessions(ctx, toSync)
+	// The sync stamped each session it synced or declined, and may have removed
+	// a declined one, so the sessions read before it are stale.
+	sessions, err = awsconfig.SSOSessions()
+	return sessions, failed, err
+}
+
+// noneSynced is the error when a sync on a terminal left no session synced: it
+// names the command that syncs each session left, or else, when the sync
+// removed every portal, how to add one.
+func noneSynced(sessions []awsconfig.SSOSession) error {
+	if len(sessions) == 0 {
+		return noPortals()
+	}
+	cmds := make([]string, len(sessions))
+	for i, s := range sessions {
+		cmds[i] = fmt.Sprintf("`aws-use sync %s`", s.Name)
+	}
+	return fmt.Errorf("no session was synced — run %s", strings.Join(cmds, " or "))
 }
 
 // neverSynced returns the sessions `aws-use sync` has never synced.
@@ -399,11 +434,11 @@ func currentFirst(roles []awsconfig.Profile) {
 	}
 }
 
-// runLs lists the catalog of every synced session, first syncing, in one sync,
-// the sessions never synced. A session whose sync fails is left out and makes
-// `ls` exit non-zero; one whose sign-in is declined is left out too. Without a
-// terminal it syncs nothing: a session never synced is named on stderr, left
-// out, and makes `ls` exit non-zero.
+// runLs lists the catalog of every synced session, first syncing the sessions
+// never synced, as syncNeverSynced does. A session whose sync fails is left out
+// and makes `ls` exit non-zero; one whose sign-in is declined, now or earlier,
+// is left out too. Without a terminal it syncs nothing: a session never synced
+// is named on stderr, left out, and makes `ls` exit non-zero.
 func runLs(ctx context.Context) error {
 	sessions, err := portals(ctx)
 	if err != nil {
@@ -415,8 +450,7 @@ func runLs(ctx context.Context) error {
 	case len(unsynced) == 0:
 	case interactive():
 		// The sync reports each session's outcome on stderr.
-		failed = syncSessions(ctx, unsynced)
-		if sessions, err = awsconfig.SSOSessions(); err != nil {
+		if sessions, failed, err = syncNeverSynced(ctx, sessions); err != nil {
 			return err
 		}
 	default:
