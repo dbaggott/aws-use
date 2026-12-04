@@ -88,13 +88,16 @@ jobs:
           AWS_USE_VERSION=v0.1.6 PREFIX="$RUNNER_TEMP/pinned" sh install.sh | tee "$RUNNER_TEMP/pinned.out"
           grep -F 'Verified build provenance for aws-use_' "$RUNNER_TEMP/pinned.out"
           test "$("$RUNNER_TEMP/pinned/bin/aws-use" version)" = 0.1.6
-      - name: Install pre-attestation version
+      # v0.1.5 predates attestation, and no tag is exempt from the check.
+      - name: Unattested version fails at provenance
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          AWS_USE_VERSION=v0.1.5 PREFIX="$RUNNER_TEMP/pre" sh install.sh 2>&1 | tee "$RUNNER_TEMP/pre.out"
-          grep -F 'v0.1.5 predates build attestations' "$RUNNER_TEMP/pre.out"
-          test "$("$RUNNER_TEMP/pre/bin/aws-use" version)" = 0.1.5
+          if AWS_USE_VERSION=v0.1.5 PREFIX="$RUNNER_TEMP/pre" sh install.sh 2>&1 | tee "$RUNNER_TEMP/pre.out"; then
+            echo "::error::install.sh installed an unattested release"; exit 1
+          fi
+          grep -F 'provenance verification failed' "$RUNNER_TEMP/pre.out"
+          test ! -e "$RUNNER_TEMP/pre/bin/aws-use"
       # test/install/tamper/curl swaps in an archive with its checksums.txt
       # line rewritten to match, so only provenance can catch it.
       - name: Tampered archive fails at provenance

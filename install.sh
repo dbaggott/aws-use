@@ -6,7 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
 #
 # Environment:
-#   AWS_USE_VERSION  release tag to install, e.g. v0.1.5 (default: latest)
+#   AWS_USE_VERSION  release tag to install, e.g. v0.1.6 (default: latest)
 #   PREFIX           installs to $PREFIX/bin (default: ~/.local, or /usr/local under sudo)
 #
 # POSIX sh: Ubuntu runs this under dash.
@@ -34,16 +34,6 @@ sha256() {
 # usable gh it warns and goes on, since checksums.txt still guards against a
 # corrupt download.
 verify_provenance() {
-	# Releases from before the workflow attested its archives. A missing
-	# attestation and a tampered archive fail verification alike, so only
-	# these named tags may skip it.
-	case "$tag" in
-	v0.1.0 | v0.1.1 | v0.1.2 | v0.1.3 | v0.1.4 | v0.1.5)
-		echo "Provenance not checked: $tag predates build attestations." >&2
-		return
-		;;
-	esac
-
 	if ! command -v gh >/dev/null 2>&1; then
 		provenance_unverified "gh is not installed"
 		return
