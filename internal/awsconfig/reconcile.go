@@ -127,8 +127,8 @@ func addSessions(f *ini.File, want []SessionRoles) error {
 			continue
 		}
 		for _, sec := range f.Sections() {
-			if name, ok := strings.CutPrefix(sec.Name(), "sso-session "); ok && strings.EqualFold(strings.TrimSpace(name), w.Session.Name) {
-				return fmt.Errorf("%s already has an [sso-session %s] block", Path(), strings.TrimSpace(name))
+			if name, ok := ssoSessionName(sec); ok && strings.EqualFold(name, w.Session.Name) {
+				return fmt.Errorf("%s already has an [sso-session %s] block", Path(), name)
 			}
 		}
 		sec, err := f.NewSection("sso-session " + w.Session.Name)
@@ -149,15 +149,15 @@ func addSessions(f *ini.File, want []SessionRoles) error {
 func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now time.Time) Result {
 	removed := map[string]bool{}
 	for _, name := range remove {
-		if _, err := f.GetSection("sso-session " + name); err == nil {
-			f.DeleteSection("sso-session " + name)
+		for _, sec := range ssoSessionSections(f, name) {
+			f.DeleteSection(sec.Name())
 			removed[name] = true
 		}
 	}
 	configured := map[string]bool{}
 	for _, sec := range f.Sections() {
-		if name, ok := strings.CutPrefix(sec.Name(), "sso-session "); ok {
-			configured[strings.TrimSpace(name)] = true
+		if name, ok := ssoSessionName(sec); ok {
+			configured[name] = true
 		}
 	}
 	// A session whose block is gone has nothing to sync into: its blocks are
@@ -308,13 +308,13 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 
 	stamp := now.UTC().Format(time.RFC3339)
 	for _, w := range want {
-		if sec, err := f.GetSection("sso-session " + w.Session.Name); err == nil {
+		for _, sec := range ssoSessionSections(f, w.Session.Name) {
 			sec.Key(keySynced).SetValue(stamp)
 			sec.DeleteKey(keyDeclined)
 		}
 	}
 	for _, name := range declined {
-		if sec, err := f.GetSection("sso-session " + name); err == nil {
+		for _, sec := range ssoSessionSections(f, name) {
 			sec.Key(keyDeclined).SetValue(stamp)
 		}
 	}

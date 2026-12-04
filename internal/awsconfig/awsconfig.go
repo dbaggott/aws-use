@@ -88,12 +88,12 @@ func SSOSessions() ([]SSOSession, error) {
 	}
 	var out []SSOSession
 	for _, sec := range f.Sections() {
-		name, ok := strings.CutPrefix(sec.Name(), "sso-session ")
+		name, ok := ssoSessionName(sec)
 		if !ok {
 			continue
 		}
 		out = append(out, SSOSession{
-			Name:     strings.TrimSpace(name),
+			Name:     name,
 			StartURL: value(sec, "sso_start_url"),
 			Region:   value(sec, "sso_region"),
 			Synced:   value(sec, keySynced),
@@ -102,6 +102,25 @@ func SSOSessions() ([]SSOSession, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// ssoSessionName returns the session name of an [sso-session NAME] block,
+// trimmed of the whitespace the header may pad it with, and whether sec is one.
+func ssoSessionName(sec *ini.Section) (string, bool) {
+	name, ok := strings.CutPrefix(sec.Name(), "sso-session ")
+	return strings.TrimSpace(name), ok
+}
+
+// ssoSessionSections returns the [sso-session] blocks whose session name is
+// name, however their headers are padded.
+func ssoSessionSections(f *ini.File, name string) []*ini.Section {
+	var out []*ini.Section
+	for _, sec := range f.Sections() {
+		if n, ok := ssoSessionName(sec); ok && n == name {
+			out = append(out, sec)
+		}
+	}
+	return out
 }
 
 // ProfileInfo returns the SSO fields of a profile block, and whether the profile
