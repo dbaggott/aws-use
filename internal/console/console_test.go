@@ -109,6 +109,7 @@ func TestURLAcceptsConsoleDestinations(t *testing.T) {
 		"https://CONSOLE.AWS.AMAZON.COM/s3/home",
 		"https://console.amazonaws-us-gov.com/s3/home",
 		"https://us-gov-west-1.console.amazonaws-us-gov.com/s3/home",
+		"https://console.amazonaws.cn/s3/home",
 	} {
 		if _, err := URL("https://example.awsapps.com/start", "123456789012", "Admin", dest); err != nil {
 			t.Errorf("URL with destination %q: %v", dest, err)
@@ -116,28 +117,57 @@ func TestURLAcceptsConsoleDestinations(t *testing.T) {
 	}
 }
 
-func TestRegionHomeIsAValidDestination(t *testing.T) {
-	home, err := RegionHome("us-west-2")
-	if err != nil {
-		t.Fatal(err)
+func TestRegionHome(t *testing.T) {
+	// One case per row of partitions, each on its partition's console host.
+	cases := []struct{ region, want string }{
+		{"us-east-1", "https://us-east-1.console.aws.amazon.com/console/home?region=us-east-1"},
+		{"ap-southeast-3", "https://ap-southeast-3.console.aws.amazon.com/console/home?region=ap-southeast-3"},
+		{"us-gov-west-1", "https://console.amazonaws-us-gov.com/console/home?region=us-gov-west-1"},
+		{"cn-north-1", "https://console.amazonaws.cn/console/home?region=cn-north-1"},
 	}
-	if err := validateDestination(home); err != nil {
-		t.Errorf("validateDestination(RegionHome) = %v", err)
+	for _, c := range cases {
+		got, err := RegionHome(c.region)
+		if err != nil {
+			t.Errorf("RegionHome(%q): %v", c.region, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("RegionHome(%q) = %q, want %q", c.region, got, c.want)
+		}
+		if err := validateDestination(got); err != nil {
+			t.Errorf("validateDestination(RegionHome(%q)) = %v", c.region, err)
+		}
+	}
+	for _, p := range partitions {
+		var covered bool
+		for _, c := range cases {
+			covered = covered || p.regions.MatchString(c.region)
+		}
+		if !covered {
+			t.Errorf("partition %s has no case here", p.name)
+		}
 	}
 }
 
-func TestRegionHome(t *testing.T) {
-	want := "https://us-west-2.console.aws.amazon.com/console/home?region=us-west-2"
-	got, err := RegionHome("us-west-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != want {
-		t.Errorf("RegionHome() = %q, want %q", got, want)
-	}
-	for _, r := range []string{"us-gov-west-1", "cn-north-1", "ap-southeast-3"} {
-		if _, err := RegionHome(r); err != nil {
-			t.Errorf("RegionHome(%q): %v", r, err)
+// A region in a partition with no known console host must fail, never fall
+// through to the commercial host.
+func TestRegionHomeRejectsUnmappedPartitions(t *testing.T) {
+	for _, r := range []string{
+		"eusc-de-east-1",  // aws-eusc
+		"us-iso-east-1",   // aws-iso
+		"us-isob-east-1",  // aws-iso-b
+		"eu-isoe-west-1",  // aws-iso-e
+		"us-isof-south-1", // aws-iso-f
+		"xx-east-1",       // a prefix no partition has
+		"us-east",         // commercial prefix without the number
+	} {
+		got, err := RegionHome(r)
+		if err == nil {
+			t.Errorf("RegionHome(%q) = %q, want an error", r, got)
+			continue
+		}
+		if !strings.Contains(err.Error(), r) {
+			t.Errorf("RegionHome(%q) error %q does not name the region", r, err)
 		}
 	}
 }

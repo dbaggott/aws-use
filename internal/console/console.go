@@ -16,6 +16,7 @@ package console
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/dbaggott/aws-use/internal/region"
@@ -55,12 +56,24 @@ func URL(startURL, accountID, roleName, destination string) (string, error) {
 }
 
 // RegionHome is the console home page for a region — the destination used when
-// the caller asks for a region but no specific page.
+// the caller asks for a region but no specific page. It is on the console host
+// of the region's partition, and a region in no partition aws-use knows a
+// console host for is an error, never a commercial URL.
 func RegionHome(r string) (string, error) {
 	if err := region.Validate(r); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("https://%s.console.aws.amazon.com/console/home?region=%s", r, r), nil
+	for _, p := range partitions {
+		if !p.regions.MatchString(r) {
+			continue
+		}
+		host := p.consoleHost
+		if p.regionalHost {
+			host = r + "." + host
+		}
+		return fmt.Sprintf("https://%s/console/home?region=%s", host, r), nil
+	}
+	return "", fmt.Errorf("region %q is in no partition aws-use knows a console host for, so it cannot build a console URL there", r)
 }
 
 // portalBase validates that startURL is an access portal URL a shortcut link can
@@ -90,17 +103,74 @@ func portalBase(startURL string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-// consoleHosts are the console hosts a destination may be on, itself or as a
-// subdomain such as `us-west-2.console.aws.amazon.com`. AWS documents
-// `destination` as a console URL, and the shortcut-link docs name these two:
-// https://docs.aws.amazon.com/singlesignon/latest/userguide/createshortcutlink.html
+// partition is an AWS partition whose console aws-use can link to: the regions
+// in it, and its console host.
+type partition struct {
+	name    string
+	regions *regexp.Regexp
+	// consoleHost is the console's host, which a destination may be on itself or
+	// as a subdomain of it, such as `us-west-2.console.aws.amazon.com`.
+	consoleHost string
+	// regionalHost puts a region's console home on `<region>.<consoleHost>`
+	// rather than on consoleHost itself.
+	regionalHost bool
+}
+
+// partitions is the one list of console hosts: RegionHome picks a region's host
+// from it, and validateDestination accepts a destination only on one of them.
 //
-// Add a host only once those docs, or a recorded test against a real portal,
-// show the portal accepts it. Some console pages live on other hosts (such as
-// `lightsail.aws.amazon.com`), and they are rejected on purpose until then.
-var consoleHosts = []string{
-	"console.aws.amazon.com",
-	"console.amazonaws-us-gov.com",
+// Each regions pattern is the partition's `regionRegex` in `partitions.json`
+// from aws-sdk-go-v2's internal/endpoints/awsrulesfn, copied at v1.48.0 because
+// that package is internal. Partitions the SDK lists that are not here
+// (aws-eusc and the aws-iso* partitions) have no console host aws-use can cite,
+// so their regions take RegionHome's error path. A region matching none of the
+// patterns, including a prefix AWS adds later, does too: only the aws pattern
+// reaches the commercial host.
+//
+// Add a host only once AWS docs, or a recorded test against a real portal, show
+// the portal accepts it as a destination. Some console pages live on other
+// hosts (such as `lightsail.aws.amazon.com`), and they are rejected on purpose
+// until then.
+var partitions = []partition{
+	{
+		name:    "aws",
+		regions: regexp.MustCompile(`^(us|eu|ap|sa|ca|me|af|il|mx)\-\w+\-\d+$`),
+		// The shortcut-link docs use console.aws.amazon.com as a destination:
+		// https://docs.aws.amazon.com/singlesignon/latest/userguide/createshortcutlink.html
+		// That page, and the console guide's own pages, show only the bare host.
+		// The regional form `<region>.console.aws.amazon.com` is the one
+		// RegionHome built before partitions were told apart, kept as it was;
+		// no AWS doc cited here shows it.
+		consoleHost:  "console.aws.amazon.com",
+		regionalHost: true,
+	},
+	{
+		name:    "aws-us-gov",
+		regions: regexp.MustCompile(`^us\-gov\-\w+\-\d+$`),
+		// The GovCloud examples on the same shortcut-link page use the bare
+		// console.amazonaws-us-gov.com as a destination, as does the GovCloud
+		// user guide's console page; neither shows a region-prefixed form:
+		// https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-console.html
+		consoleHost: "console.amazonaws-us-gov.com",
+	},
+	{
+		name:    "aws-cn",
+		regions: regexp.MustCompile(`^cn\-\w+\-\d+$`),
+		// The China shortcut-link page uses console.amazonaws.cn as a destination,
+		// with no region-prefixed form:
+		// https://docs.amazonaws.cn/en_us/singlesignon/latest/userguide/createshortcutlink.html
+		consoleHost: "console.amazonaws.cn",
+	},
+}
+
+// Hosts returns the console hosts a destination may be on, itself or as a
+// subdomain.
+func Hosts() []string {
+	hosts := make([]string, len(partitions))
+	for i, p := range partitions {
+		hosts[i] = p.consoleHost
+	}
+	return hosts
 }
 
 // validateDestination accepts only an https URL on a console host, so a
@@ -120,12 +190,12 @@ func validateDestination(destination string) error {
 		return nil
 	}
 	return fmt.Errorf("destination %q must be on an AWS console host: %s, or a subdomain of one",
-		destination, strings.Join(consoleHosts, ", "))
+		destination, strings.Join(Hosts(), ", "))
 }
 
 func isConsoleHost(host string) bool {
 	host = strings.ToLower(host)
-	for _, h := range consoleHosts {
+	for _, h := range Hosts() {
 		if host == h || strings.HasSuffix(host, "."+h) {
 			return true
 		}
