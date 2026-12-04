@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -114,7 +115,7 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 	betaAPI = &stubSSO{session: "beta", tr: tr}
 	byRegion := map[string]*stubSSO{"us-east-1": acmeAPI, "us-west-2": betaAPI}
 
-	oldClient, oldToken, oldSilent, oldLogin, oldConfirm := newSSOClient, acquireToken, silentToken, login, confirmSignIn
+	oldClient, oldToken, oldSilent, oldLogin, oldAsk := newSSOClient, acquireToken, silentToken, login, ask
 	newSSOClient = func(region string) (sso.Client, error) {
 		tr.mu.Lock()
 		tr.clients++
@@ -122,17 +123,17 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		return byRegion[region], nil
 	}
 	acquireToken = func(context.Context, string, string, string) (string, error) { return "token", nil }
-	silentToken = func(context.Context, string, string) (string, bool) { return "token", true }
+	silentToken = func(context.Context, string, string) (string, sso.TokenSource) { return "token", sso.Cached }
 	login = func(_ context.Context, session, _, _ string) (string, error) {
 		t.Errorf("unexpected browser sign-in to %s", session)
 		return "", errors.New("no browser in tests")
 	}
-	confirmSignIn = func(s awsconfig.SSOSession) bool {
-		t.Errorf("unexpected sign-in prompt for %s", s.Name)
-		return false
+	ask = func(question string, _ bool) (bool, bool) {
+		t.Errorf("unexpected question %q", question)
+		return false, true
 	}
 	t.Cleanup(func() {
-		newSSOClient, acquireToken, silentToken, login, confirmSignIn = oldClient, oldToken, oldSilent, oldLogin, oldConfirm
+		newSSOClient, acquireToken, silentToken, login, ask = oldClient, oldToken, oldSilent, oldLogin, oldAsk
 	})
 	return acmeAPI, betaAPI, tr
 }
@@ -223,7 +224,7 @@ func TestSyncReportsChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "acme: no changes\nbeta: no changes\n"; stderr != want {
+	if want := "acme: signed in (cached token)\nacme: no changes\nbeta: signed in (cached token)\nbeta: no changes\n"; stderr != want {
 		t.Errorf("second sync stderr = %q, want %q", stderr, want)
 	}
 
@@ -234,7 +235,8 @@ func TestSyncReportsChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "acme:\n" +
+	want := "acme: signed in (cached token)\n" +
+		"acme:\n" +
 		"  added    acme-new-Admin\n" +
 		"  renamed  acme-prod-Admin → acme-production-Admin\n" +
 		"  removed  acme-dev-Admin\n"
@@ -301,6 +303,24 @@ func TestSyncFailureLeavesTheSessionAlone(t *testing.T) {
 	}
 }
 
+// answers stubs ask: each question gets the answer of the first prefix it
+// starts with, and every question is recorded.
+func answers(t *testing.T, byPrefix map[string]bool) *[]string {
+	t.Helper()
+	var asked []string
+	ask = func(question string, _ bool) (bool, bool) {
+		asked = append(asked, question)
+		for prefix, yes := range byPrefix {
+			if strings.HasPrefix(question, prefix) {
+				return yes, true
+			}
+		}
+		t.Errorf("unexpected question %q", question)
+		return false, true
+	}
+	return &asked
+}
+
 func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 	writeConfig(t, twoPortals)
 	acmeAPI, betaAPI, _ := stubAWS(t)
@@ -308,69 +328,157 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 	betaAPI.grant("333333333333", "beta-prod", "Admin")
 
 	// acme has a cached token; beta needs the browser.
-	silentToken = func(_ context.Context, session, _ string) (string, bool) { return "token", session == "acme" }
-	var asked, signedIn []string
-	answer := false
-	confirmSignIn = func(s awsconfig.SSOSession) bool {
-		asked = append(asked, s.Name)
-		return answer
+	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+		if session == "acme" {
+			return "token", sso.Cached
+		}
+		return "", sso.NoToken
 	}
+	var signedIn []string
 	login = func(_ context.Context, session, _, _ string) (string, error) {
 		signedIn = append(signedIn, session)
 		return "token", nil
 	}
 
+	asked := answers(t, map[string]bool{"beta: sign-in needed": false, "Remove portal beta": false})
 	stderr, err := syncAll(t)
-	if err == nil {
-		t.Error("sync should fail when a sign-in is declined")
+	if err != nil {
+		t.Errorf("a declined sign-in should not fail the sync: %v", err)
 	}
-	if !strings.Contains(stderr, "beta: sync failed: sign-in skipped") || !strings.Contains(stderr, "delete its [sso-session beta] block") {
-		t.Errorf("stderr doesn't report the skip:\n%s", stderr)
+	want := []string{
+		"beta: sign-in needed (https://beta.awsapps.com/start). Sign in now? [Y/n] ",
+		"Remove portal beta and its 0 aws-use profiles? [y/N] ",
 	}
-	if len(asked) != 1 || asked[0] != "beta" {
-		t.Errorf("asked about %v, want only beta (acme's token is cached)", asked)
+	if !reflect.DeepEqual(*asked, want) {
+		t.Errorf("asked %q, want %q", *asked, want)
+	}
+	if !strings.Contains(stderr, "acme: signed in (cached token)\nacme:\n  added    acme-prod-Admin\n") ||
+		!strings.Contains(stderr, "beta: skipped (sign-in declined)\n") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+	if strings.Contains(stderr, "failed") || strings.Contains(stderr, "delete its [sso-session") {
+		t.Errorf("a decline is reported as a failure:\n%s", stderr)
 	}
 	if len(signedIn) != 0 {
 		t.Errorf("a declined sign-in opened the browser: %v", signedIn)
-	}
-	if _, ok := awsconfig.ProfileInfo("acme-prod-Admin"); !ok {
-		t.Error("the other session wasn't synced")
 	}
 	if _, ok := awsconfig.ProfileInfo("beta-prod-Admin"); ok {
 		t.Error("the declined session was synced")
 	}
 
-	answer = true
-	if stderr, err := syncAll(t); err != nil {
+	answers(t, map[string]bool{"beta: sign-in needed": true})
+	stderr, err = syncAll(t)
+	if err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
-	if len(signedIn) != 1 || signedIn[0] != "beta" {
-		t.Errorf("signed in to %v, want beta", signedIn)
+	if len(signedIn) != 1 || signedIn[0] != "beta" || !strings.Contains(stderr, "beta: signed in via browser\n") {
+		t.Errorf("signed in to %v; stderr:\n%s", signedIn, stderr)
 	}
 	if _, ok := awsconfig.ProfileInfo("beta-prod-Admin"); !ok {
 		t.Error("the accepted session wasn't synced")
 	}
 }
 
-func TestAskYesNo(t *testing.T) {
-	cases := map[string]bool{
-		"\n":         true,
-		"y\n":        true,
-		"YES\n":      true,
-		"n\n":        false,
-		" No \n":     false,
-		"maybe\nn\n": false, // asks again
-		"maybe\ny\n": true,
-		"":           false, // end of input
-		"y":          true,  // a last answer without a newline
-	}
-	for in, want := range cases {
-		var out strings.Builder
-		if got := askYesNo(strings.NewReader(in), &out, "Sign in now? [Y/n] "); got != want {
-			t.Errorf("answers %q: got %v, want %v", in, got, want)
+func TestSyncReportsHowEachSessionSignedIn(t *testing.T) {
+	writeConfig(t, twoPortals)
+	stubAWS(t)
+	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+		if session == "acme" {
+			return "token", sso.Cached
 		}
-		if !strings.HasPrefix(out.String(), "Sign in now? [Y/n] ") {
-			t.Errorf("answers %q: wrote %q", in, out.String())
+		return "token", sso.Refreshed
+	}
+	stderr, err := syncAll(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "acme: signed in (cached token)\nacme: no changes\nbeta: signed in (token refreshed)\nbeta: no changes\n"; stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}
+
+func TestSyncDeclineCanRemoveThePortal(t *testing.T) {
+	writeConfig(t, twoPortals+
+		"\n[profile beta-prod-Admin]\nsso_session = beta\nsso_account_id = 333333333333\nsso_role_name = Admin\nregion = us-west-2\naws_use_managed = true\naws_use_account_name = beta-prod\n"+
+		"\n[profile mine]\nsso_session = beta\nsso_account_id = 333333333333\nsso_role_name = Admin\n")
+	acmeAPI, _, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	silentToken = func(_ context.Context, session, _ string) (string, sso.TokenSource) {
+		if session == "acme" {
+			return "token", sso.Cached
+		}
+		return "", sso.NoToken
+	}
+	asked := answers(t, map[string]bool{"beta: sign-in needed": false, "Remove portal beta": true})
+
+	stderr, err := syncAll(t)
+	if err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if (*asked)[1] != "Remove portal beta and its 1 aws-use profiles? [y/N] " {
+		t.Errorf("asked %q", *asked)
+	}
+	sessions, _ := awsconfig.SSOSessions()
+	if len(sessions) != 1 || sessions[0].Name != "acme" {
+		t.Errorf("beta's [sso-session] block remains: %+v", sessions)
+	}
+	if _, ok := awsconfig.ProfileInfo("beta-prod-Admin"); ok {
+		t.Error("beta's managed profile remains")
+	}
+	if p, ok := awsconfig.ProfileInfo("mine"); !ok || p.Managed {
+		t.Error("an unmarked block was touched")
+	}
+	if _, ok := awsconfig.ProfileInfo("acme-prod-Admin"); !ok {
+		t.Error("acme wasn't synced")
+	}
+	want := "beta: skipped (sign-in declined)\nbeta:\n  removed  beta-prod-Admin\n  removed  [sso-session beta]\n"
+	if !strings.Contains(stderr, want) {
+		t.Errorf("stderr lacks %q:\n%s", want, stderr)
+	}
+}
+
+func TestSyncWithoutATerminalSignsInWithoutAsking(t *testing.T) {
+	writeConfig(t, twoPortals)
+	stubAWS(t)
+	silentToken = func(context.Context, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
+	ask = func(string, bool) (bool, bool) { return false, false }
+	var signedIn []string
+	login = func(_ context.Context, session, _, _ string) (string, error) {
+		signedIn = append(signedIn, session)
+		return "token", nil
+	}
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if !reflect.DeepEqual(signedIn, []string{"acme", "beta"}) {
+		t.Errorf("signed in to %v", signedIn)
+	}
+}
+
+func TestAskYesNo(t *testing.T) {
+	cases := []struct {
+		in           string
+		yesByDefault bool
+		want         bool
+	}{
+		{"\n", true, true},
+		{"\n", false, false},
+		{"y\n", false, true},
+		{"YES\n", false, true},
+		{"n\n", true, false},
+		{" No \n", true, false},
+		{"maybe\nn\n", true, false}, // asks again
+		{"maybe\ny\n", false, true},
+		{"", true, false},  // end of input
+		{"y", false, true}, // a last answer without a newline
+	}
+	for _, c := range cases {
+		var out strings.Builder
+		if got := askYesNo(strings.NewReader(c.in), &out, "Sign in now? ", c.yesByDefault); got != c.want {
+			t.Errorf("answers %q (default yes %v): got %v, want %v", c.in, c.yesByDefault, got, c.want)
+		}
+		if !strings.HasPrefix(out.String(), "Sign in now? ") {
+			t.Errorf("answers %q: wrote %q", c.in, out.String())
 		}
 	}
 }

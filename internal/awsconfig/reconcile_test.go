@@ -41,7 +41,7 @@ func managed(name, session, accountID, roleName, region, accountName string) str
 
 func reconcileFile(t *testing.T, want ...SessionRoles) Result {
 	t.Helper()
-	res, err := Reconcile(want, syncTime)
+	res, err := Reconcile(want, nil, syncTime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestReconcileSecondSyncChangesOnlyTheStamp(t *testing.T) {
 	reconcileFile(t, want)
 	first, _ := os.ReadFile(path)
 
-	res, err := Reconcile([]SessionRoles{want}, syncTime.Add(time.Hour))
+	res, err := Reconcile([]SessionRoles{want}, nil, syncTime.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

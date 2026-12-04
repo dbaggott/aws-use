@@ -133,22 +133,31 @@ func writeToken(sessionName string, t cachedToken) error {
 // token, else a silent refresh with the cached refresh token, else an
 // interactive login.
 func AcquireToken(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	if tok, ok := SilentToken(ctx, sessionName, region); ok {
+	if tok, src := SilentToken(ctx, sessionName, region); src != NoToken {
 		return tok, nil
 	}
 	return Login(ctx, sessionName, startURL, region)
 }
 
+// TokenSource is where SilentToken found a token.
+type TokenSource int
+
+const (
+	NoToken   TokenSource = iota // none without a browser sign-in
+	Cached                       // a still-valid cached token
+	Refreshed                    // minted from the cached refresh token
+)
+
 // SilentToken returns a usable access token for a session without a browser:
 // a still-valid cached token, else a refresh with the cached refresh token.
-func SilentToken(ctx context.Context, sessionName, region string) (string, bool) {
+func SilentToken(ctx context.Context, sessionName, region string) (string, TokenSource) {
 	if tok, ok := ValidToken(sessionName); ok {
-		return tok, true
+		return tok, Cached
 	}
 	if tok, err := Refresh(ctx, sessionName, region); err == nil && tok != "" {
-		return tok, true
+		return tok, Refreshed
 	}
-	return "", false
+	return "", NoToken
 }
 
 // Login signs in interactively. It uses the authorization-code + PKCE flow (a

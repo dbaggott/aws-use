@@ -27,6 +27,8 @@ type Diff struct {
 	Renamed []Rename
 	// Updated names the managed profiles whose keys changed under the same name.
 	Updated []string
+	// PortalRemoved reports that the session's [sso-session] block was deleted.
+	PortalRemoved bool
 }
 
 // Rename is a managed profile whose computed name changed.
@@ -34,7 +36,7 @@ type Rename struct{ From, To string }
 
 // Empty reports whether the reconcile changed none of the session's profiles.
 func (d Diff) Empty() bool {
-	return len(d.Added)+len(d.Removed)+len(d.Renamed)+len(d.Updated) == 0
+	return len(d.Added)+len(d.Removed)+len(d.Renamed)+len(d.Updated) == 0 && !d.PortalRemoved
 }
 
 // Skip is a role a reconcile left out because another role already has its
@@ -55,7 +57,9 @@ type Result struct {
 
 // Reconcile makes the managed profiles of every session in want match its
 // desired set, in one load-modify-write of the config file, and stamps each of
-// those sessions' [sso-session] blocks with aws_use_synced = now. It:
+// those sessions' [sso-session] blocks with aws_use_synced = now. It deletes
+// the [sso-session] block of each session in remove, and with it that
+// session's managed profiles. It:
 //   - adds a profile for each wanted role, taking over an unmarked block that
 //     already has the wanted name;
 //   - renames a session's managed block for an account/role whose name changed;
@@ -68,12 +72,12 @@ type Result struct {
 // another session's managed block (of a session outside this sync, or of one
 // that still computes the name), or when an earlier role in SortProfiles order
 // took a name nobody held.
-func Reconcile(want []SessionRoles, now time.Time) (Result, error) {
+func Reconcile(want []SessionRoles, remove []string, now time.Time) (Result, error) {
 	f, err := load()
 	if err != nil {
 		return Result{}, err
 	}
-	res := reconcile(f, want, now)
+	res := reconcile(f, want, remove, now)
 	path := Path()
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -99,7 +103,14 @@ func init() {
 
 func profileSection(name string) string { return "profile " + name }
 
-func reconcile(f *ini.File, want []SessionRoles, now time.Time) Result {
+func reconcile(f *ini.File, want []SessionRoles, remove []string, now time.Time) Result {
+	removed := map[string]bool{}
+	for _, name := range remove {
+		if _, err := f.GetSection("sso-session " + name); err == nil {
+			f.DeleteSection("sso-session " + name)
+			removed[name] = true
+		}
+	}
 	configured := map[string]bool{}
 	for _, sec := range f.Sections() {
 		if name, ok := strings.CutPrefix(sec.Name(), "sso-session "); ok {
@@ -131,6 +142,11 @@ func reconcile(f *ini.File, want []SessionRoles, now time.Time) Result {
 	for _, w := range want {
 		syncing[w.Session.Name] = true
 		diffFor(w.Session.Name)
+	}
+	for _, name := range remove {
+		if removed[name] {
+			diffFor(name).PortalRemoved = true
+		}
 	}
 
 	existing := map[string]Profile{}
