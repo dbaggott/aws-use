@@ -174,9 +174,8 @@ var acquireToken = sso.AcquireToken
 
 // resolveRole picks the single (session, catalog profile) a command targets: it
 // resolves the session, syncs it if it never has been (ensureSynced), reads the
-// session's account/roles from the catalog,
-// ranks them by the remaining query words, and prompts unless they name one role
-// outright. Shared by the switch and by `console`, so both match, rank and
+// session's account/roles from the catalog, ranks them by the remaining query
+// words, and prompts unless they name one role outright. Shared by the switch and by `console`, so both match, rank and
 // prompt identically.
 func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
 	session, terms, err := resolveSession(sessions, query)
@@ -267,20 +266,20 @@ func runLs(ctx context.Context) error {
 		}
 	}
 	var failed error
-	if len(unsynced) > 0 && interactive() {
+	switch {
+	case len(unsynced) == 0:
+	case interactive():
 		// The sync reports each session's outcome on stderr.
 		failed = syncSessions(ctx, unsynced)
 		if sessions, err = awsconfig.SSOSessions(); err != nil {
 			return err
 		}
-		unsynced = nil
-	}
-	var names []string
-	for _, s := range unsynced {
-		names = append(names, s.Name)
-		fmt.Fprintf(os.Stderr, "%s: not synced (run `aws-use sync %s`)\n", s.Name, s.Name)
-	}
-	if len(names) > 0 {
+	default:
+		names := make([]string, len(unsynced))
+		for i, s := range unsynced {
+			names[i] = s.Name
+			fmt.Fprintf(os.Stderr, "%s: not synced (run `aws-use sync %s`)\n", s.Name, s.Name)
+		}
 		failed = fmt.Errorf("left out sessions never synced: %s", strings.Join(names, ", "))
 	}
 	synced := map[string]bool{}
