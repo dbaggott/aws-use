@@ -199,6 +199,46 @@ func TestPortalRegion(t *testing.T) {
 	}
 }
 
+func TestSessionNameRejectsCommandWords(t *testing.T) {
+	words := commandWords()
+	for _, w := range []string{"help", "completion", "open"} {
+		if !words[w] {
+			t.Errorf("%s is not a command word", w)
+		}
+	}
+	for w := range words {
+		for _, name := range []string{w, strings.ToUpper(w)} {
+			if err := validateSessionName(name, nil); err == nil || !strings.Contains(err.Error(), "`aws-use "+w+"`") {
+				t.Errorf("session name %q: %v", name, err)
+			}
+		}
+	}
+	if err := validateSessionName("prod", nil); err != nil {
+		t.Errorf("session name prod: %v", err)
+	}
+}
+
+func TestSyncStartURLNameIsACommand(t *testing.T) {
+	writeConfig(t, twoPortals)
+	_, betaAPI, _ := stubAWS(t)
+	betaAPI.grant("333333333333", "other-prod", "Admin")
+	seen := prompts(t, map[string][]string{
+		titleRegion: {""},
+		titleName:   {"LS", "other"},
+	})
+
+	if stderr, err := syncAll(t, "https://acme.portal.us-west-2.app.aws/start"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if name := (*seen)[1]; !reflect.DeepEqual(name.rejected, []string{"LS"}) {
+		t.Errorf("name prompt %+v", name)
+	}
+	sessions, _ := awsconfig.SSOSessions()
+	if len(sessions) != 3 || sessions[2].Name != "other" {
+		t.Errorf("sessions %+v", sessions)
+	}
+}
+
 func TestSyncStartURLCollisionWarns(t *testing.T) {
 	writeConfig(t, `[sso-session acme]
 sso_start_url = https://acme.awsapps.com/start

@@ -154,11 +154,14 @@ func sessionName(u *url.URL) string {
 // default AWS_USE_PROFILE_TEMPLATE puts it, and that can't be read as a flag.
 var sessionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-// validateSessionName accepts a name no configured session has, ignoring case,
-// as sessions are matched.
+// validateSessionName accepts a name no configured session has and no command
+// takes, ignoring case, as sessions are matched.
 func validateSessionName(name string, sessions []awsconfig.SSOSession) error {
 	if !sessionNameRe.MatchString(name) {
 		return errors.New("start with a letter or digit, and use only letters, digits, '.', '_' and '-'")
+	}
+	if commandWords()[strings.ToLower(name)] {
+		return fmt.Errorf("%s is taken by the command `aws-use %s`; choose another name", name, strings.ToLower(name))
 	}
 	for _, s := range sessions {
 		if strings.EqualFold(s.Name, name) {

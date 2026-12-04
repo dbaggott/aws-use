@@ -132,6 +132,23 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 	return root
 }
 
+// commandWords is every name and alias of a root subcommand, lowercased,
+// help and completion included. `aws-use <word>` runs that command, so a
+// session with such a name can't be picked by it.
+func commandWords() map[string]bool {
+	root := newRoot()
+	// Execute adds these two; the set must hold them before it runs.
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+	words := map[string]bool{}
+	for _, c := range root.Commands() {
+		for _, w := range append([]string{c.Name()}, c.Aliases...) {
+			words[strings.ToLower(w)] = true
+		}
+	}
+	return words
+}
+
 // runUse resolves an account/role from the catalog, ensures a token for its
 // session alone, and prints `export AWS_PROFILE=...` to stdout (everything else goes to
 // stderr so the shell hook can eval stdout cleanly).
