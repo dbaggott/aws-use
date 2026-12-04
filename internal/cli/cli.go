@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,15 +37,16 @@ func newRoot() *cobra.Command {
 		Short: "Switch your shell's AWS account/role",
 		Long: `Switch your shell's AWS account/role — across all your SSO sessions.
 
-Run "aws-use" with no arguments to choose interactively: pick a session (if you
-have more than one), then an account and role, and it sets AWS_PROFILE in your
+Run "aws-use" with no arguments to choose interactively: pick an account and
+role from one list spanning all your sessions, and it sets AWS_PROFILE in your
 current shell. Type in the picker to filter it, then press Enter.
 
 Filter words on the command line are typed into the picker for you, and when
 they name one account/role outright, it switches without asking. A word equal to
-a session name picks that session. The rest match account names, account IDs and
-role names, ignoring case: "prod" matches acme-production, and an abbreviation
-like "prd" works too, though an abbreviation always opens the picker to confirm.
+a session name narrows the list to that session. The rest match account names,
+account IDs, role names and session names, ignoring case: "prod" matches
+acme-production, and an abbreviation like "prd" works too, though an
+abbreviation always opens the picker to confirm.
 
 "aws-use sync" discovers everything your SSO sessions can assume and writes a
 ~/.aws/config profile for each account/role, so the switch, "ls" and "current"
@@ -127,8 +129,8 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 	return root
 }
 
-// runUse resolves a session and an account/role from the catalog, ensures a
-// token, and prints `export AWS_PROFILE=...` to stdout (everything else goes to
+// runUse resolves an account/role from the catalog, ensures a token for its
+// session alone, and prints `export AWS_PROFILE=...` to stdout (everything else goes to
 // stderr so the shell hook can eval stdout cleanly).
 func runUse(ctx context.Context, query []string) error {
 	sessions, err := portals(ctx)
@@ -177,36 +179,138 @@ func runUse(ctx context.Context, query []string) error {
 // acquireToken is sso.AcquireToken, swapped out by tests.
 var acquireToken = sso.AcquireToken
 
-// resolveRole picks the single (session, catalog profile) a command targets: it
-// resolves the session, syncs it if it never has been (ensureSynced), reads the
-// session's account/roles from the catalog, ranks them by the remaining query
-// words, and prompts unless they name one role outright. Shared by the switch and by `console`, so both match, rank and
-// prompt identically. It also returns those remaining words as the picker's
-// search, for a picker reopened later.
+// resolveRole picks the (session, catalog profile) a command targets. A query
+// word equal to a session name narrows the list to that session, which is
+// synced first if it never has been (ensureSynced); otherwise the list spans
+// every synced session (syncedSessions). It ranks the list's account/roles by
+// the remaining words and prompts unless they name one role outright. Shared by
+// the switch and by `console`, so both match, rank and prompt identically. It
+// also returns those remaining words as the picker's search, for a picker
+// reopened later.
 func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, string, error) {
-	session, terms, err := resolveSession(sessions, query)
-	if err != nil {
-		return session, awsconfig.Profile{}, "", err
-	}
-	if session, err = ensureSynced(ctx, session); err != nil {
-		return session, awsconfig.Profile{}, "", err
+	var listed []awsconfig.SSOSession
+	named, terms, ok := sessionWord(sessions, query)
+	if ok {
+		s, err := ensureSynced(ctx, named)
+		if err != nil {
+			return s, awsconfig.Profile{}, "", err
+		}
+		listed = []awsconfig.SSOSession{s}
+	} else {
+		var err error
+		if listed, err = syncedSessions(ctx, sessions); err != nil {
+			return awsconfig.SSOSession{}, awsconfig.Profile{}, "", err
+		}
 	}
 
-	roles, err := catalog(session.Name)
+	names := sessionNames(listed)
+	roles, err := catalog(names...)
 	if err != nil {
-		return session, awsconfig.Profile{}, "", err
+		return awsconfig.SSOSession{}, awsconfig.Profile{}, "", err
 	}
 	currentFirst(roles)
 	search := strings.Join(terms, " ")
 	results := match.Rank(roleFields(roles), search)
 	if len(results) == 0 {
-		return session, awsconfig.Profile{}, search, fmt.Errorf("no account/role in %s matches %q", session.Name, search)
+		return awsconfig.SSOSession{}, awsconfig.Profile{}, search,
+			fmt.Errorf("no account/role in %s matches %q", strings.Join(names, ", "), search)
 	}
+	var p awsconfig.Profile
 	if i, ok := match.Unambiguous(results); ok {
-		return session, roles[i], search, nil
+		p = roles[i]
+	} else if p, err = pickRole(roles, search); err != nil {
+		return awsconfig.SSOSession{}, awsconfig.Profile{}, search, err
 	}
-	p, err := pickRole(roles, search)
-	return session, p, search, err
+	for _, s := range listed {
+		if s.Name == p.SSOSession {
+			return s, p, search, nil
+		}
+	}
+	return awsconfig.SSOSession{}, p, search, fmt.Errorf("profile %s is in session %q, which was not listed", p.Name, p.SSOSession)
+}
+
+// sessionWord finds the first query word equal to a session name, ignoring
+// case, and returns that session and the query without the word. With a single
+// session configured no word is taken, so every word filters its roles.
+func sessionWord(sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, []string, bool) {
+	if len(sessions) > 1 {
+		for i, term := range query {
+			for _, s := range sessions {
+				if strings.EqualFold(s.Name, term) {
+					return s, append(append([]string{}, query[:i]...), query[i+1:]...), true
+				}
+			}
+		}
+	}
+	return awsconfig.SSOSession{}, query, false
+}
+
+// syncedSessions returns the sessions whose roles a list spanning every session
+// shows: those `sync` has synced. With a terminal, it first syncs, in one sync,
+// the sessions never synced, leaving out any whose sync fails or whose sign-in
+// is declined, as the sync reports. Without one it syncs nothing, and names each
+// session never synced on stderr. It fails only when no synced session is left.
+func syncedSessions(ctx context.Context, sessions []awsconfig.SSOSession) ([]awsconfig.SSOSession, error) {
+	unsynced := neverSynced(sessions)
+	tty := interactive()
+	var failed error
+	if len(unsynced) > 0 && tty {
+		failed = syncSessions(ctx, unsynced)
+		// The sync stamped each session it synced, and may have removed a
+		// declined one, so the sessions read before it are stale.
+		var err error
+		if sessions, err = awsconfig.SSOSessions(); err != nil {
+			return nil, err
+		}
+	}
+	var synced []awsconfig.SSOSession
+	for _, s := range sessions {
+		if s.Synced != "" {
+			synced = append(synced, s)
+		}
+	}
+	switch {
+	case len(synced) > 0:
+		if !tty {
+			for _, s := range unsynced {
+				reportNotSynced(s)
+			}
+		}
+		return synced, nil
+	case failed != nil:
+		return nil, failed
+	case tty:
+		return nil, fmt.Errorf("no session was synced (sign-in declined for %s)", strings.Join(sessionNames(unsynced), ", "))
+	case len(unsynced) == 1:
+		return nil, notSynced(unsynced[0])
+	default:
+		return nil, fmt.Errorf("sessions %s have not been synced — run `aws-use sync`", strings.Join(sessionNames(unsynced), ", "))
+	}
+}
+
+// neverSynced returns the sessions `aws-use sync` has never synced.
+func neverSynced(sessions []awsconfig.SSOSession) []awsconfig.SSOSession {
+	var out []awsconfig.SSOSession
+	for _, s := range sessions {
+		if s.Synced == "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// reportNotSynced names on stderr a session left out because it was never
+// synced, with the command that syncs it.
+func reportNotSynced(s awsconfig.SSOSession) {
+	fmt.Fprintf(os.Stderr, "%s: not synced (run `aws-use sync %s`)\n", s.Name, s.Name)
+}
+
+func sessionNames(sessions []awsconfig.SSOSession) []string {
+	names := make([]string, len(sessions))
+	for i, s := range sessions {
+		names[i] = s.Name
+	}
+	return names
 }
 
 // notSynced is the error for a session `aws-use sync` has never synced, whose
@@ -215,28 +319,44 @@ func notSynced(s awsconfig.SSOSession) error {
 	return fmt.Errorf("session %s has not been synced — run `aws-use sync %s`", s.Name, s.Name)
 }
 
-// catalog returns a session's catalog profiles, in awsconfig.SortProfiles order.
-func catalog(session string) ([]awsconfig.Profile, error) {
+// catalog returns the catalog profiles of the named sessions, in
+// awsconfig.SortProfiles order.
+func catalog(sessions ...string) ([]awsconfig.Profile, error) {
 	all, err := awsconfig.ManagedProfiles()
 	if err != nil {
 		return nil, err
 	}
 	var out []awsconfig.Profile
 	for _, p := range all {
-		if p.SSOSession == session {
+		if slices.Contains(sessions, p.SSOSession) {
 			out = append(out, p)
 		}
 	}
 	return out, nil
 }
 
-// roleFields is what a query is matched against for each role.
+// roleFields is what a query is matched against for each role: account name,
+// account ID and role name, and the session too when roles span more than one.
 func roleFields(roles []awsconfig.Profile) [][]string {
+	withSession := spansSessions(roles)
 	fields := make([][]string, len(roles))
 	for i, r := range roles {
 		fields[i] = []string{r.AccountName, r.AccountID, r.RoleName}
+		if withSession {
+			fields[i] = append(fields[i], r.SSOSession)
+		}
 	}
 	return fields
+}
+
+// spansSessions reports whether roles come from more than one session.
+func spansSessions(roles []awsconfig.Profile) bool {
+	for _, r := range roles {
+		if r.SSOSession != roles[0].SSOSession {
+			return true
+		}
+	}
+	return false
 }
 
 // currentFirst moves the profile that is the active AWS_PROFILE to the front,
@@ -265,12 +385,7 @@ func runLs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var unsynced []awsconfig.SSOSession
-	for _, s := range sessions {
-		if s.Synced == "" {
-			unsynced = append(unsynced, s)
-		}
-	}
+	unsynced := neverSynced(sessions)
 	var failed error
 	switch {
 	case len(unsynced) == 0:
@@ -281,12 +396,10 @@ func runLs(ctx context.Context) error {
 			return err
 		}
 	default:
-		names := make([]string, len(unsynced))
-		for i, s := range unsynced {
-			names[i] = s.Name
-			fmt.Fprintf(os.Stderr, "%s: not synced (run `aws-use sync %s`)\n", s.Name, s.Name)
+		for _, s := range unsynced {
+			reportNotSynced(s)
 		}
-		failed = fmt.Errorf("left out sessions never synced: %s", strings.Join(names, ", "))
+		failed = fmt.Errorf("left out sessions never synced: %s", strings.Join(sessionNames(unsynced), ", "))
 	}
 	synced := map[string]bool{}
 	for _, s := range sessions {
@@ -416,10 +529,11 @@ func humanDuration(d time.Duration) string {
 // words. It reads only ~/.aws/config (no network), so completion stays instant;
 // account/role names are left to the interactive picker.
 //
-// A switch targets exactly one session, so session names are only offered until
-// one is chosen: with a single configured session there's nothing to pick, and
-// once a prior word names a session the rest filter accounts/roles within it —
-// suggesting another session name there would be nonsense (`aws-use dnbg qhcorp`).
+// A session word narrows the list to that session, so session names are only
+// offered until one is chosen: with a single configured session there's nothing
+// to narrow, and once a prior word names a session the rest filter
+// accounts/roles within it — suggesting another session name there would be
+// nonsense (`aws-use dnbg qhcorp`).
 func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	sessions, err := awsconfig.SSOSessions()
 	if err != nil || len(sessions) <= 1 {
@@ -439,35 +553,6 @@ func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]str
 		}
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
-}
-
-// resolveSession picks the target session: the only one, or one named by a query
-// term, or an interactive choice. It returns the remaining (non-session) terms.
-func resolveSession(sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, []string, error) {
-	if len(sessions) == 1 {
-		return sessions[0], query, nil
-	}
-	for i, term := range query {
-		for _, s := range sessions {
-			if strings.EqualFold(s.Name, term) {
-				return s, append(append([]string{}, query[:i]...), query[i+1:]...), nil
-			}
-		}
-	}
-	names := make([]string, len(sessions))
-	for i, s := range sessions {
-		names[i] = s.Name
-	}
-	choice, err := pickOne("SSO session", names)
-	if err != nil {
-		return awsconfig.SSOSession{}, nil, err
-	}
-	for _, s := range sessions {
-		if s.Name == choice {
-			return s, query, nil
-		}
-	}
-	return awsconfig.SSOSession{}, nil, fmt.Errorf("session %q not found", choice)
 }
 
 var slugRe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)

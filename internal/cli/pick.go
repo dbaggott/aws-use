@@ -13,32 +13,29 @@ import (
 	"github.com/dbaggott/aws-use/internal/match"
 )
 
-// pickOne asks the user to choose one of options, filtering as they type.
-func pickOne(title string, options []string) (string, error) {
-	fields := make([][]string, len(options))
-	for i, o := range options {
-		fields[i] = []string{o}
-	}
-	i, err := runPicker(title, options, fields, "")
-	if err != nil {
-		return "", err
-	}
-	return options[i], nil
-}
-
 // pickRole asks the user to choose one of roles, with query already typed into
 // the search box. roles is in the order to show before anything is typed.
 // Swapped out by tests.
 var pickRole = func(roles []awsconfig.Profile, query string) (awsconfig.Profile, error) {
-	labels := make([]string, len(roles))
-	for i, r := range roles {
-		labels[i] = fmt.Sprintf("%-24s  %-12s  %s", r.AccountName, r.AccountID, r.RoleName)
-	}
-	i, err := runPicker("account / role", labels, roleFields(roles), query)
+	i, err := runPicker("account / role", roleLabels(roles), roleFields(roles), query)
 	if err != nil {
 		return awsconfig.Profile{}, err
 	}
 	return roles[i], nil
+}
+
+// roleLabels are the picker's rows for roles: account name, account ID and
+// role, led by the session when roles span more than one.
+func roleLabels(roles []awsconfig.Profile) []string {
+	labels := make([]string, len(roles))
+	withSession := spansSessions(roles)
+	for i, r := range roles {
+		labels[i] = fmt.Sprintf("%-24s  %-12s  %s", r.AccountName, r.AccountID, r.RoleName)
+		if withSession {
+			labels[i] = fmt.Sprintf("%-10s  %s", r.SSOSession, labels[i])
+		}
+	}
+	return labels
 }
 
 // runPicker shows the filter-as-you-type picker and returns the index of the
