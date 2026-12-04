@@ -10,7 +10,7 @@ $ aws-use acme prod admin
 ## Why aws-use?
 
 * **No profiles to write:** Every account and role you can assume is discovered from your SSO login. A profile is written to `~/.aws/config` only the first time you use it.
-* **Type what you mean:** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately; otherwise you pick from the matches.
+* **Type what you mean:** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately; otherwise the picker opens with your words already typed, and narrows as you keep typing.
 * **Logs in for you:** Switching renews your session silently, and opens the browser only when it has to. It shares the `aws sso login` token cache.
 * **All your orgs in one place:** Work, client, and personal SSO sessions live in one list.
 * **Plain AWS profiles:** Sets `AWS_PROFILE` to a standard SSO profile, so the AWS CLI, Terraform, and SDKs just work.
@@ -63,7 +63,7 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 
 | Command | What it does |
 | :--- | :--- |
-| `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match account names, IDs and roles anywhere, ignoring case; a word equal to a session name picks that session. A unique match switches immediately. |
+| `aws-use [filter…]` | Pick an account/role and switch to it. Filter words match account names, IDs and roles anywhere, ignoring case, or abbreviate them (`prd` for `production`); a word equal to a session name picks that session. A unique match switches immediately, and so does a unique exact one (`acme` over `acme-production`); an abbreviation always opens the picker to confirm. |
 | `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. Alias: `open`. |
@@ -93,7 +93,7 @@ aws-use console --print                                 # print the link instead
 <details>
 <summary>Development</summary>
 
-Needs Go 1.26+.
+Needs Go 1.26+. With [mise](https://mise.jdx.dev), the repo's `mise.toml` selects it (run `mise trust` once).
 
 ```sh
 source dev.sh    # build from the checkout and load the hook + completion into this shell

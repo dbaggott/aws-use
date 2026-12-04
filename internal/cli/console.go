@@ -32,7 +32,7 @@ With no filter words this opens the console for your active AWS_PROFILE. That
 path needs no network and no valid SSO token — the link is built from
 ~/.aws/config alone, and the browser signs in with its own access portal
 session. Filter words select a different account/role exactly as switching does
-(session, account, and role names), and never change your shell.
+(session names, then account names, IDs and roles), and never change your shell.
 
 Not every role can necessarily be used in the console, and Identity Center does
 not publish which ones can: the account/role list aws-use discovers carries no
