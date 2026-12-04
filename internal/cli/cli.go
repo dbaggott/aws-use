@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
+	"github.com/dbaggott/aws-use/internal/match"
 	"github.com/dbaggott/aws-use/internal/sso"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -38,8 +39,13 @@ func newRoot() *cobra.Command {
 
 Run "aws-use" with no arguments to choose interactively: pick a session (if you
 have more than one), then an account and role, and it sets AWS_PROFILE in your
-current shell. Add filter words to narrow the list or jump straight to a match —
-they match against session, account, and role names.
+current shell. Type in the picker to filter it, then press Enter.
+
+Filter words on the command line are typed into the picker for you, and when
+they name one account/role outright, it switches without asking. A word equal to
+a session name picks that session. The rest match account names, account IDs and
+role names, ignoring case: "prod" matches acme-production, and an abbreviation
+like "prd" works too, though an abbreviation always opens the picker to confirm.
 
 aws-use discovers everything you can assume (no pre-made profiles needed) and
 writes the ~/.aws/config profile for you. It *selects* the account/role by
@@ -180,9 +186,9 @@ func runUse(ctx context.Context, query []string) error {
 
 // resolveRole picks the single (session, account/role) a command targets: it
 // resolves the session, ensures a token, discovers everything that token can
-// assume, narrows by the remaining query words, and prompts when more than one
-// survives. Shared by the switch and by `console`, so both filter, sort, and
-// prompt identically.
+// assume, ranks it by the remaining query words, and prompts unless they name
+// one role outright. Shared by the switch and by `console`, so both match, rank
+// and prompt identically.
 func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, sso.AccountRole, error) {
 	session, terms, err := resolveSession(sessions, query)
 	if err != nil {
@@ -202,21 +208,43 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 	}); err != nil {
 		return session, sso.AccountRole{}, err
 	}
-	roles = filter(roles, terms)
 	sortRoles(roles)
-	switch len(roles) {
-	case 0:
-		return session, sso.AccountRole{},
-			fmt.Errorf("no account/role in %s matches %q", session.Name, strings.Join(terms, " "))
-	case 1:
-		// unambiguous — fall through
-	default:
-		roles, err = pickRoles(roles)
-		if err != nil {
-			return session, sso.AccountRole{}, err
+	currentFirst(roles, session)
+	search := strings.Join(terms, " ")
+	results := match.Rank(roleFields(roles), search)
+	if len(results) == 0 {
+		return session, sso.AccountRole{}, fmt.Errorf("no account/role in %s matches %q", session.Name, search)
+	}
+	if i, ok := match.Unambiguous(results); ok {
+		return session, roles[i], nil
+	}
+	ar, err := pickRole(roles, search)
+	return session, ar, err
+}
+
+// roleFields is what a query is matched against for each role.
+func roleFields(roles []sso.AccountRole) [][]string {
+	fields := make([][]string, len(roles))
+	for i, r := range roles {
+		fields[i] = []string{r.AccountName, r.AccountID, r.RoleName}
+	}
+	return fields
+}
+
+// currentFirst moves the role whose profile is the active AWS_PROFILE to the
+// front, keeping the rest in order.
+func currentFirst(roles []sso.AccountRole, session awsconfig.SSOSession) {
+	active := os.Getenv("AWS_PROFILE")
+	if active == "" {
+		return
+	}
+	for i, r := range roles {
+		if profileName(session, r) == active {
+			copy(roles[1:i+1], roles[:i])
+			roles[0] = r
+			return
 		}
 	}
-	return session, roles[0], nil
 }
 
 func runLs(ctx context.Context) error {
@@ -502,27 +530,6 @@ func resolveSession(sessions []awsconfig.SSOSession, query []string) (awsconfig.
 		}
 	}
 	return awsconfig.SSOSession{}, nil, fmt.Errorf("session %q not found", choice)
-}
-
-func filter(roles []sso.AccountRole, terms []string) []sso.AccountRole {
-	if len(terms) == 0 {
-		return roles
-	}
-	var out []sso.AccountRole
-	for _, r := range roles {
-		hay := strings.ToLower(r.AccountName + " " + r.AccountID + " " + r.RoleName)
-		match := true
-		for _, t := range terms {
-			if !strings.Contains(hay, strings.ToLower(t)) {
-				match = false
-				break
-			}
-		}
-		if match {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 var slugRe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
