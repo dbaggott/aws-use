@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc"
 	oidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
+	"github.com/aws/smithy-go"
 	"github.com/dbaggott/aws-use/internal/atomicfile"
 	"github.com/dbaggott/aws-use/internal/browser"
 	"github.com/dbaggott/aws-use/internal/region"
@@ -263,10 +264,60 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 	}
 }
 
-// Client is the part of the SSO API discovery uses.
+// Client is the part of the SSO API aws-use uses: discovery and the role check.
 type Client interface {
+	DiscoveryClient
+	RoleCredentialsClient
+}
+
+// DiscoveryClient is the part of the SSO API discovery uses.
+type DiscoveryClient interface {
 	sso.ListAccountsAPIClient
 	sso.ListAccountRolesAPIClient
+}
+
+// RoleCredentialsClient is the part of the SSO API the role check uses.
+type RoleCredentialsClient interface {
+	GetRoleCredentials(context.Context, *sso.GetRoleCredentialsInput, ...func(*sso.Options)) (*sso.GetRoleCredentialsOutput, error)
+}
+
+// RoleStatus is what a role check found.
+type RoleStatus int
+
+const (
+	RoleOK       RoleStatus = iota // the portal issued credentials for the role
+	RoleGone                       // the role is no longer assigned to the user
+	TokenInvalid                   // the access token was refused
+	CheckFailed                    // anything else: throttling, the network, an unknown error
+)
+
+// codeRoleGone is the error code GetRoleCredentials returns for an account and
+// role not assigned to the user. The SSO API does not model it, so it arrives
+// as a generic API error.
+const codeRoleGone = "ForbiddenException"
+
+// CheckRole asks the portal for credentials for one account and role, to learn
+// whether the role is still assigned to the user, and discards them. The error
+// is the one the call returned, for any status but RoleOK.
+func CheckRole(ctx context.Context, client RoleCredentialsClient, accessToken, accountID, roleName string) (RoleStatus, error) {
+	_, err := client.GetRoleCredentials(ctx, &sso.GetRoleCredentialsInput{
+		AccessToken: aws.String(accessToken),
+		AccountId:   aws.String(accountID),
+		RoleName:    aws.String(roleName),
+	})
+	if err == nil {
+		return RoleOK, nil
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case codeRoleGone:
+			return RoleGone, err
+		case "UnauthorizedException":
+			return TokenInvalid, err
+		}
+	}
+	return CheckFailed, err
 }
 
 // NewClient returns the SSO API client for a session's region.
@@ -286,7 +337,7 @@ const discoverConcurrency = 8
 // session: one ListAccounts listing, then each account's ListAccountRoles
 // listing, discoverConcurrency accounts at a time. Roles come back grouped by
 // account, in ListAccounts order.
-func Discover(ctx context.Context, client Client, sessionName, accessToken string) ([]AccountRole, error) {
+func Discover(ctx context.Context, client DiscoveryClient, sessionName, accessToken string) ([]AccountRole, error) {
 	var accounts []AccountRole
 	accts := sso.NewListAccountsPaginator(client, &sso.ListAccountsInput{AccessToken: aws.String(accessToken)})
 	for accts.HasMorePages() {
@@ -339,7 +390,7 @@ func Discover(ctx context.Context, client Client, sessionName, accessToken strin
 }
 
 // accountRoles lists the roles of one account.
-func accountRoles(ctx context.Context, client Client, a AccountRole, accessToken string) ([]AccountRole, error) {
+func accountRoles(ctx context.Context, client DiscoveryClient, a AccountRole, accessToken string) ([]AccountRole, error) {
 	var out []AccountRole
 	roles := sso.NewListAccountRolesPaginator(client, &sso.ListAccountRolesInput{
 		AccessToken: aws.String(accessToken),

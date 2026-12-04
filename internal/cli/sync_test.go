@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ssoapi "github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
+	"github.com/aws/smithy-go"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
 )
@@ -36,6 +38,7 @@ type tracker struct {
 	clients      int
 	listAccounts int
 	listRoles    int
+	getRole      int
 	inflight     map[string]int
 	maxInflight  map[string]int
 	overlapped   bool // ListAccountRoles calls of two sessions ran at once
@@ -44,7 +47,7 @@ type tracker struct {
 func (tr *tracker) calls() int {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	return tr.clients + tr.listAccounts + tr.listRoles
+	return tr.clients + tr.listAccounts + tr.listRoles + tr.getRole
 }
 
 // stubSSO is one session's SSO API: accounts, by ID, with their roles.
@@ -54,6 +57,55 @@ type stubSSO struct {
 	roles    map[string][]string
 	fail     error
 	tr       *tracker
+	// checks records each GetRoleCredentials call. check, when set, answers
+	// them; otherwise a role is refused unless it is granted.
+	checks []*ssoapi.GetRoleCredentialsInput
+	check  func(s *stubSSO, in *ssoapi.GetRoleCredentialsInput) error
+	hang   bool // GetRoleCredentials waits for its context to end
+}
+
+// errRoleGone is the generic API error the portal returns for an account and
+// role not assigned to the user.
+var errRoleGone = &smithy.GenericAPIError{Code: "ForbiddenException", Message: "No access"}
+
+var errTokenRefused = &ssotypes.UnauthorizedException{Message: aws.String("Session token not found or invalid")}
+
+func (s *stubSSO) GetRoleCredentials(ctx context.Context, in *ssoapi.GetRoleCredentialsInput, _ ...func(*ssoapi.Options)) (*ssoapi.GetRoleCredentialsOutput, error) {
+	s.tr.mu.Lock()
+	s.tr.getRole++
+	s.checks = append(s.checks, in)
+	s.tr.mu.Unlock()
+	if s.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	var err error
+	if s.check != nil {
+		err = s.check(s, in)
+	} else if !slices.Contains(s.roles[aws.ToString(in.AccountId)], aws.ToString(in.RoleName)) {
+		err = errRoleGone
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ssoapi.GetRoleCredentialsOutput{}, nil
+}
+
+// checkAnswers returns a check that gives errs in order, then succeeds.
+func checkAnswers(errs ...error) func(*stubSSO, *ssoapi.GetRoleCredentialsInput) error {
+	return func(*stubSSO, *ssoapi.GetRoleCredentialsInput) error {
+		if len(errs) == 0 {
+			return nil
+		}
+		err := errs[0]
+		errs = errs[1:]
+		return err
+	}
+}
+
+// revoke removes a role from an account the stub grants.
+func (s *stubSSO) revoke(id, role string) {
+	s.roles[id] = slices.DeleteFunc(slices.Clone(s.roles[id]), func(r string) bool { return r == role })
 }
 
 func (s *stubSSO) ListAccounts(context.Context, *ssoapi.ListAccountsInput, ...func(*ssoapi.Options)) (*ssoapi.ListAccountsOutput, error) {
@@ -611,20 +663,27 @@ func TestSyncHolderKeepsItsName(t *testing.T) {
 // local reads start from.
 func syncedPortals(t *testing.T) *tracker {
 	t.Helper()
+	_, _, tr := syncedAPIs(t)
+	return tr
+}
+
+// syncedAPIs is syncedPortals, returning the stubs too.
+func syncedAPIs(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
+	t.Helper()
 	writeConfig(t, twoPortals)
-	acmeAPI, betaAPI, tr := stubAWS(t)
+	acmeAPI, betaAPI, tr = stubAWS(t)
 	acmeAPI.grant("111111111111", "acme-prod", "Admin", "ReadOnly")
 	betaAPI.grant("333333333333", "beta-prod", "Admin")
 	if stderr, err := syncAll(t); err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
 	tr.mu.Lock()
-	tr.clients, tr.listAccounts, tr.listRoles = 0, 0, 0
+	tr.clients, tr.listAccounts, tr.listRoles, tr.getRole = 0, 0, 0, 0
 	tr.mu.Unlock()
-	return tr
+	return acmeAPI, betaAPI, tr
 }
 
-func TestLocalReadsMakeNoSSOCalls(t *testing.T) {
+func TestLocalReadsMakeNoDiscoveryCalls(t *testing.T) {
 	tr := syncedPortals(t)
 
 	out, _, err := capture(t, func() error { return runUse(context.Background(), []string{"acme", "prod", "readonly"}) })
@@ -646,8 +705,10 @@ func TestLocalReadsMakeNoSSOCalls(t *testing.T) {
 	}
 	completeFilter(nil, nil, "")
 
-	if n := tr.calls(); n != 0 {
-		t.Errorf("local reads made %d SSO client constructions and calls, want 0", n)
+	// The switch and console each check their role, and that is all.
+	if tr.listAccounts+tr.listRoles != 0 || tr.getRole != 2 {
+		t.Errorf("local reads made %d ListAccounts, %d ListAccountRoles and %d GetRoleCredentials calls, want 0, 0 and 2",
+			tr.listAccounts, tr.listRoles, tr.getRole)
 	}
 }
 

@@ -22,8 +22,8 @@ func newSyncCmd() *cobra.Command {
 		Use:   "sync [session|start-url]",
 		Short: "Refresh the catalog of accounts/roles from AWS",
 		Long: `Discover every account/role your SSO sessions can assume and write a
-~/.aws/config profile for each, so switching, "ls" and "current" can read them
-without asking AWS.
+~/.aws/config profile for each, so switching, "ls" and "current" find them
+there rather than listing them from AWS.
 
 With no argument every session is synced; name a session to sync only that one.
 Give an access portal's start URL to add that portal: aws-use asks for its SSO

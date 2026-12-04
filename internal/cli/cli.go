@@ -48,12 +48,13 @@ like "prd" works too, though an abbreviation always opens the picker to confirm.
 
 "aws-use sync" discovers everything your SSO sessions can assume and writes a
 ~/.aws/config profile for each account/role, so the switch, "ls" and "current"
-read that local catalog instead of asking AWS; run "aws-use sync" again when
-your access changes. With no portal set up yet, the first run asks for your
-AWS access portal's start URL and adds it; "aws-use sync <start-url>" adds
-another. aws-use *selects* the account/role by setting AWS_PROFILE
+read that local catalog instead of listing them from AWS; run "aws-use sync" again when
+your access changes. A switch checks with AWS that the role is still yours, and
+if it isn't, re-syncs that session and opens the picker again. With no portal
+set up yet, the first run asks for your AWS access portal's start URL and adds
+it; "aws-use sync <start-url>" adds another. aws-use *selects* the account/role by setting AWS_PROFILE
 to its SSO-backed profile — it does not assume the role or
-fetch credentials itself; your AWS CLI, SDKs, and Terraform resolve those from
+keep any credentials itself; your AWS CLI, SDKs, and Terraform resolve those from
 the profile on demand (signing you in automatically when the token has expired).
 
 Requires the shell hook, added once to your ~/.zshrc or ~/.bashrc:
@@ -138,14 +139,18 @@ func runUse(ctx context.Context, query []string) error {
 		return errNoPortalAdded
 	}
 
-	session, p, err := resolveRole(ctx, sessions, query)
+	session, p, search, err := resolveRole(ctx, sessions, query)
 	if err != nil {
 		return err
 	}
 
 	// The catalog needs no token, but the AWS CLI and SDKs only refresh one
 	// silently, so log in here rather than leave the next `aws` command to fail.
-	if _, err := acquireToken(ctx, session.Name, session.StartURL, session.Region); err != nil {
+	token, err := acquireToken(ctx, session.Name, session.StartURL, session.Region)
+	if err != nil {
+		return err
+	}
+	if p, err = verifyRole(ctx, session, p, token, search, "switching", true); err != nil {
 		return err
 	}
 
@@ -176,31 +181,32 @@ var acquireToken = sso.AcquireToken
 // resolves the session, syncs it if it never has been (ensureSynced), reads the
 // session's account/roles from the catalog, ranks them by the remaining query
 // words, and prompts unless they name one role outright. Shared by the switch and by `console`, so both match, rank and
-// prompt identically.
-func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
+// prompt identically. It also returns those remaining words as the picker's
+// search, for a picker reopened later.
+func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, string, error) {
 	session, terms, err := resolveSession(sessions, query)
 	if err != nil {
-		return session, awsconfig.Profile{}, err
+		return session, awsconfig.Profile{}, "", err
 	}
 	if session, err = ensureSynced(ctx, session); err != nil {
-		return session, awsconfig.Profile{}, err
+		return session, awsconfig.Profile{}, "", err
 	}
 
 	roles, err := catalog(session.Name)
 	if err != nil {
-		return session, awsconfig.Profile{}, err
+		return session, awsconfig.Profile{}, "", err
 	}
 	currentFirst(roles)
 	search := strings.Join(terms, " ")
 	results := match.Rank(roleFields(roles), search)
 	if len(results) == 0 {
-		return session, awsconfig.Profile{}, fmt.Errorf("no account/role in %s matches %q", session.Name, search)
+		return session, awsconfig.Profile{}, search, fmt.Errorf("no account/role in %s matches %q", session.Name, search)
 	}
 	if i, ok := match.Unambiguous(results); ok {
-		return session, roles[i], nil
+		return session, roles[i], search, nil
 	}
 	p, err := pickRole(roles, search)
-	return session, p, err
+	return session, p, search, err
 }
 
 // notSynced is the error for a session `aws-use sync` has never synced, whose

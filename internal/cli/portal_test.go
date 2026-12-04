@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	ssoapi "github.com/aws/aws-sdk-go-v2/service/sso"
+	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
 	"gopkg.in/ini.v1"
@@ -295,6 +298,40 @@ func TestFirstUseSyncsAnUnsyncedSession(t *testing.T) {
 			}
 		})
 	}
+
+	// Each branch of the role check, after the first-use sync, still leaves
+	// only the export on stdout, or nothing when the reopened picker is cancelled.
+	gone := func(s *stubSSO, in *ssoapi.GetRoleCredentialsInput) error {
+		s.revoke(aws.ToString(in.AccountId), aws.ToString(in.RoleName))
+		return errRoleGone
+	}
+	for branch, tc := range map[string]struct {
+		check  func(*stubSSO, *ssoapi.GetRoleCredentialsInput) error
+		choose string
+		want   string
+	}{
+		"role gone":           {gone, "beta-prod-ReadOnly", "export AWS_PROFILE=beta-prod-ReadOnly\n"},
+		"role gone, cancel":   {gone, "", ""},
+		"token refused":       {checkAnswers(errTokenRefused), "", "export AWS_PROFILE=beta-prod-Admin\n"},
+		"token refused twice": {checkAnswers(errTokenRefused, errTokenRefused), "", "export AWS_PROFILE=beta-prod-Admin\n"},
+		"throttled":           {checkAnswers(&ssotypes.TooManyRequestsException{}), "", "export AWS_PROFILE=beta-prod-Admin\n"},
+	} {
+		t.Run("switch, "+branch, func(t *testing.T) {
+			_, betaAPI, _ := unsyncedPortals(t)
+			betaAPI.roles["333333333333"] = []string{"Admin", "ReadOnly"}
+			betaAPI.check = tc.check
+			prompts(t, map[string][]string{})
+			stubPicker(t, tc.choose)
+			countLogins(t)
+			out, stderr, _ := capture(t, use("beta", "admin"))
+			if !strings.Contains(stderr, "beta:\n  added    beta-prod-Admin\n") {
+				t.Errorf("beta wasn't synced first:\n%s", stderr)
+			}
+			if out != tc.want {
+				t.Errorf("stdout %q, want %q\n%s", out, tc.want, stderr)
+			}
+		})
+	}
 }
 
 func TestConsoleOnTheActiveProfileNeverSyncs(t *testing.T) {
@@ -302,10 +339,8 @@ func TestConsoleOnTheActiveProfileNeverSyncs(t *testing.T) {
 		"\n[profile beta-prod-Admin]\nsso_session = beta\nsso_account_id = 333333333333\nsso_role_name = Admin\nregion = us-west-2\naws_use_managed = true\naws_use_account_name = beta-prod\n")
 	_, _, tr := stubAWS(t)
 	seen := prompts(t, map[string][]string{})
-	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
-		t.Errorf("signed in to %s", session)
-		return "", sso.NoToken
-	}
+	// Without a token to be had silently, the role check is skipped too.
+	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
 	t.Setenv("AWS_PROFILE", "beta-prod-Admin")
 
 	out, stderr, err := capture(t, consoleCmd())
