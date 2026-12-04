@@ -117,7 +117,7 @@ func init() {
 // value, such as the "s3 =" that heads nested settings; the AWS CLI writes none.
 var emptyValueRe = regexp.MustCompile(`(?m) = $`)
 
-func profileSection(name string) string { return "profile " + name }
+func profileHeader(name string) string { return "profile " + name }
 
 // addSessions writes the [sso-session] block of each session in want marked
 // Add, with the keys `aws configure sso` writes for a session.
@@ -126,9 +126,9 @@ func addSessions(f *ini.File, want []SessionRoles) error {
 		if !w.Add {
 			continue
 		}
-		for _, sec := range f.Sections() {
-			if name, ok := ssoSessionName(sec); ok && strings.EqualFold(name, w.Session.Name) {
-				return fmt.Errorf("%s already has an [sso-session %s] block", Path(), name)
+		for _, b := range blocks(f, ssoSessionBlock) {
+			if strings.EqualFold(b.name, w.Session.Name) {
+				return fmt.Errorf("%s already has an [sso-session %s] block", Path(), b.name)
 			}
 		}
 		sec, err := f.NewSection("sso-session " + w.Session.Name)
@@ -149,16 +149,13 @@ func addSessions(f *ini.File, want []SessionRoles) error {
 func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now time.Time) Result {
 	removed := map[string]bool{}
 	for _, name := range remove {
-		for _, sec := range ssoSessionSections(f, name) {
-			f.DeleteSection(sec.Name())
+		if deleteBlock(f, ssoSessionBlock, name) {
 			removed[name] = true
 		}
 	}
 	configured := map[string]bool{}
-	for _, sec := range f.Sections() {
-		if name, ok := ssoSessionName(sec); ok {
-			configured[name] = true
-		}
+	for _, b := range blocks(f, ssoSessionBlock) {
+		configured[b.name] = true
 	}
 	// A session whose block is gone has nothing to sync into: its blocks are
 	// orphans like any other removed session's.
@@ -200,7 +197,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 	// Managed blocks of sessions that are no longer configured.
 	for _, p := range profiles(f) {
 		if p.Managed && !configured[p.SSOSession] {
-			f.DeleteSection(profileSection(p.Name))
+			deleteBlock(f, managedProfileBlock, p.Name)
 			delete(existing, p.Name)
 			d := diffFor(p.SSOSession)
 			d.Removed = append(d.Removed, p.Name)
@@ -278,7 +275,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 		case !exists:
 			k := roleKey{p.SSOSession, p.AccountID, p.RoleName}
 			if olds := freed[k]; len(olds) > 0 {
-				moveSection(f, profileSection(olds[0]), profileSection(p.Name))
+				moveProfile(f, olds[0], p.Name)
 				freed[k] = olds[1:]
 				d.Renamed = append(d.Renamed, Rename{From: olds[0], To: p.Name})
 			} else {
@@ -300,7 +297,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 	}
 	for _, olds := range freed {
 		for _, name := range olds {
-			f.DeleteSection(profileSection(name))
+			deleteBlock(f, managedProfileBlock, name)
 			d := diffFor(existing[name].SSOSession)
 			d.Removed = append(d.Removed, name)
 		}
@@ -308,13 +305,12 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 
 	stamp := now.UTC().Format(time.RFC3339)
 	for _, w := range want {
-		for _, sec := range ssoSessionSections(f, w.Session.Name) {
-			sec.Key(keySynced).SetValue(stamp)
-			sec.DeleteKey(keyDeclined)
-		}
+		sec := lookup(f, ssoSessionBlock, w.Session.Name)
+		sec.Key(keySynced).SetValue(stamp)
+		sec.DeleteKey(keyDeclined)
 	}
 	for _, name := range declined {
-		for _, sec := range ssoSessionSections(f, name) {
+		if sec := lookup(f, ssoSessionBlock, name); sec != nil {
 			sec.Key(keyDeclined).SetValue(stamp)
 		}
 	}
@@ -330,15 +326,12 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 	return res
 }
 
-// moveSection renames a section by recreating it under the new name with every
-// key, nested value and comment, so a renamed profile keeps the user's own
+// moveProfile renames a profile block by recreating it under the new name with
+// every key, nested value and comment, so a renamed profile keeps the user's own
 // settings, then deleting the old one.
-func moveSection(f *ini.File, from, to string) {
-	old, err := f.GetSection(from)
-	if err != nil {
-		return
-	}
-	sec, err := f.NewSection(to)
+func moveProfile(f *ini.File, from, to string) {
+	old := lookup(f, profileBlock, from)
+	sec, err := f.NewSection(profileHeader(to))
 	if err != nil {
 		return // only an empty name fails, and a profile name never is empty
 	}
@@ -353,18 +346,17 @@ func moveSection(f *ini.File, from, to string) {
 			_ = nk.AddNestedValue(v) // fails only without AllowNestedValues, which load sets
 		}
 	}
-	f.DeleteSection(from)
+	deleteBlock(f, managedProfileBlock, from)
 }
 
 // writeProfile sets p's keys on its block, creating the block if needed. A key
 // already holding its value is left as it is, so an unchanged block is written
 // back byte for byte.
 func writeProfile(f *ini.File, p Profile) {
-	name := profileSection(p.Name)
-	sec, err := f.GetSection(name)
-	if err != nil {
+	sec := lookup(f, profileBlock, p.Name)
+	if sec == nil {
 		// NewSection fails only on an empty name, and a profile name never is.
-		sec, _ = f.NewSection(name)
+		sec, _ = f.NewSection(profileHeader(p.Name))
 	}
 	for _, kv := range [][2]string{
 		{"sso_session", p.SSOSession},

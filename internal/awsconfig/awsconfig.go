@@ -87,40 +87,17 @@ func SSOSessions() ([]SSOSession, error) {
 		return nil, err
 	}
 	var out []SSOSession
-	for _, sec := range f.Sections() {
-		name, ok := ssoSessionName(sec)
-		if !ok {
-			continue
-		}
+	for _, b := range blocks(f, ssoSessionBlock) {
 		out = append(out, SSOSession{
-			Name:     name,
-			StartURL: value(sec, "sso_start_url"),
-			Region:   value(sec, "sso_region"),
-			Synced:   value(sec, keySynced),
-			Declined: value(sec, keyDeclined),
+			Name:     b.name,
+			StartURL: value(b.sec, "sso_start_url"),
+			Region:   value(b.sec, "sso_region"),
+			Synced:   value(b.sec, keySynced),
+			Declined: value(b.sec, keyDeclined),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
-}
-
-// ssoSessionName returns the session name of an [sso-session NAME] block,
-// trimmed of the whitespace the header may pad it with, and whether sec is one.
-func ssoSessionName(sec *ini.Section) (string, bool) {
-	name, ok := strings.CutPrefix(sec.Name(), "sso-session ")
-	return strings.TrimSpace(name), ok
-}
-
-// ssoSessionSections returns the [sso-session] blocks whose session name is
-// name, however their headers are padded.
-func ssoSessionSections(f *ini.File, name string) []*ini.Section {
-	var out []*ini.Section
-	for _, sec := range f.Sections() {
-		if n, ok := ssoSessionName(sec); ok && n == name {
-			out = append(out, sec)
-		}
-	}
-	return out
 }
 
 // ProfileInfo returns the SSO fields of a profile block, and whether the profile
@@ -130,12 +107,8 @@ func ProfileInfo(profile string) (Profile, bool) {
 	if err != nil {
 		return Profile{}, false
 	}
-	name := "profile " + profile
-	if profile == "default" {
-		name = "default"
-	}
-	sec, err := f.GetSection(name)
-	if err != nil {
+	sec := lookup(f, profileBlock, profile)
+	if sec == nil {
 		return Profile{}, false
 	}
 	p := profileFrom(profile, sec)
@@ -152,9 +125,13 @@ func profileFrom(name string, sec *ini.Section) Profile {
 		AccountID:   value(sec, "sso_account_id"),
 		RoleName:    value(sec, "sso_role_name"),
 		Region:      value(sec, "region"),
-		Managed:     strings.EqualFold(value(sec, keyManaged), "true"),
+		Managed:     isManaged(sec),
 		AccountName: value(sec, keyAccountName),
 	}
+}
+
+func isManaged(sec *ini.Section) bool {
+	return strings.EqualFold(value(sec, keyManaged), "true")
 }
 
 // value reads a key without adding it: ini's Section.Key creates a missing key,
@@ -167,13 +144,11 @@ func value(sec *ini.Section, key string) string {
 	return k.String()
 }
 
-// profiles returns every [profile NAME] block in f, in file order.
+// profiles returns every profile block in f, [default] included, in file order.
 func profiles(f *ini.File) []Profile {
 	var out []Profile
-	for _, sec := range f.Sections() {
-		if name, ok := strings.CutPrefix(sec.Name(), "profile "); ok {
-			out = append(out, profileFrom(strings.TrimSpace(name), sec))
-		}
+	for _, b := range blocks(f, profileBlock) {
+		out = append(out, profileFrom(b.name, b.sec))
 	}
 	return out
 }
@@ -186,11 +161,6 @@ func SSOProfiles() ([]Profile, error) {
 		return nil, err
 	}
 	var out []Profile
-	if sec, err := f.GetSection("default"); err == nil {
-		if p := profileFrom("default", sec); p.SSOSession != "" {
-			out = append(out, p)
-		}
-	}
 	for _, p := range profiles(f) {
 		if p.SSOSession != "" {
 			out = append(out, p)
