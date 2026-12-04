@@ -66,16 +66,82 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # Explicit bash adds pipefail, so `install.sh | tee` fails when install.sh does.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Install latest
+      # The verifying steps get a token so gh can read the attestations; the
+      # not-logged-in step runs without one.
+      - name: Install latest, verifying provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          PREFIX="$RUNNER_TEMP/latest" sh install.sh
+          PREFIX="$RUNNER_TEMP/latest" sh install.sh | tee "$RUNNER_TEMP/latest.out"
+          grep -F 'Verified build provenance' "$RUNNER_TEMP/latest.out"
           "$RUNNER_TEMP/latest/bin/aws-use" version
-      - name: Install pinned version
+      - name: Install pinned attested version, verifying provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          AWS_USE_VERSION=v0.1.5 PREFIX="$RUNNER_TEMP/pinned" sh install.sh
-          test "$("$RUNNER_TEMP/pinned/bin/aws-use" version)" = 0.1.5
+          AWS_USE_VERSION=v0.1.6 PREFIX="$RUNNER_TEMP/pinned" sh install.sh | tee "$RUNNER_TEMP/pinned.out"
+          grep -F 'Verified build provenance for aws-use_' "$RUNNER_TEMP/pinned.out"
+          test "$("$RUNNER_TEMP/pinned/bin/aws-use" version)" = 0.1.6
+      - name: Install pre-attestation version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AWS_USE_VERSION=v0.1.5 PREFIX="$RUNNER_TEMP/pre" sh install.sh 2>&1 | tee "$RUNNER_TEMP/pre.out"
+          grep -F 'v0.1.5 predates build attestations' "$RUNNER_TEMP/pre.out"
+          test "$("$RUNNER_TEMP/pre/bin/aws-use" version)" = 0.1.5
+      # test/install/tamper/curl swaps in an archive with its checksums.txt
+      # line rewritten to match, so only provenance can catch it.
+      - name: Tampered archive fails at provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REAL_CURL=$(command -v curl)
+          export REAL_CURL
+          if PATH="$PWD/test/install/tamper:$PATH" AWS_USE_VERSION=v0.1.6 PREFIX="$RUNNER_TEMP/tampered" \
+            sh install.sh 2>&1 | tee "$RUNNER_TEMP/tampered.out"; then
+            echo "::error::install.sh installed a tampered archive"; exit 1
+          fi
+          grep -F 'provenance verification failed' "$RUNNER_TEMP/tampered.out"
+          if grep -F 'checksum mismatch' "$RUNNER_TEMP/tampered.out"; then
+            echo "::error::the tampered archive failed the checksum check, not provenance"; exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/tampered/bin/aws-use"
+      - name: gh not logged in warns and installs
+        run: |
+          PREFIX="$RUNNER_TEMP/noauth" sh install.sh 2>&1 | tee "$RUNNER_TEMP/noauth.out"
+          grep -F 'Provenance not verified: gh is not logged in' "$RUNNER_TEMP/noauth.out"
+          "$RUNNER_TEMP/noauth/bin/aws-use" version
+      - name: gh too old warns and installs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REAL_GH=$(command -v gh)
+          export REAL_GH
+          PATH="$PWD/test/install/old-gh:$PATH" PREFIX="$RUNNER_TEMP/oldgh" \
+            sh install.sh 2>&1 | tee "$RUNNER_TEMP/oldgh.out"
+          grep -F 'is too old to verify' "$RUNNER_TEMP/oldgh.out"
+          "$RUNNER_TEMP/oldgh/bin/aws-use" version
+      # A PATH of links to everything on the runner's PATH except gh.
+      - name: gh absent warns and installs
+        run: |
+          nogh="$RUNNER_TEMP/nogh-path"
+          mkdir -p "$nogh"
+          IFS=: read -ra dirs <<<"$PATH"
+          for d in "${dirs[@]}"; do
+            for f in "$d"/*; do
+              n=${f##*/}
+              [ "$n" = gh ] || [ -e "$nogh/$n" ] || ln -s "$f" "$nogh/$n"
+            done
+          done
+          PATH="$nogh" PREFIX="$RUNNER_TEMP/nogh" sh install.sh 2>&1 | tee "$RUNNER_TEMP/nogh.out"
+          grep -F 'Provenance not verified: gh is not installed' "$RUNNER_TEMP/nogh.out"
+          "$RUNNER_TEMP/nogh/bin/aws-use" version
       - name: Nonexistent version fails
         run: |
           if AWS_USE_VERSION=v0.0.0 PREFIX="$RUNNER_TEMP/bad" sh install.sh; then
