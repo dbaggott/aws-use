@@ -525,3 +525,73 @@ func TestReconcilePaddedSessionHeader(t *testing.T) {
 		}
 	})
 }
+
+func TestReconcileUnusualProfileHeaders(t *testing.T) {
+	for _, header := range []string{"[profile  prod-Admin ]", "[profile\tprod-Admin]", `[profile "prod-Admin"]`} {
+		block := strings.Replace(managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "prod"), "[profile prod-Admin]", header, 1)
+		t.Run(header+" updates in place", func(t *testing.T) {
+			path := writeConfig(t, twoSessions+block)
+			res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{role("prod-Admin", "111111111111", "production", "Admin")}})
+			if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Updated, []string{"prod-Admin"}) || len(d.Added)+len(d.Removed) != 0 {
+				t.Errorf("diff %+v", d)
+			}
+			b, _ := os.ReadFile(path)
+			if !strings.Contains(string(b), header+"\n") || strings.Contains(string(b), "[profile prod-Admin]") {
+				t.Errorf("config:\n%s", b)
+			}
+		})
+		t.Run(header+" renames", func(t *testing.T) {
+			path := writeConfig(t, twoSessions+block)
+			res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{role("production-Admin", "111111111111", "production", "Admin")}})
+			if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Renamed, []Rename{{From: "prod-Admin", To: "production-Admin"}}) {
+				t.Errorf("diff %+v", d)
+			}
+			if got := profileNames(t, path); !reflect.DeepEqual(got, []string{"production-Admin"}) {
+				t.Errorf("profiles %v", got)
+			}
+		})
+		t.Run(header+" deletes an unwanted role", func(t *testing.T) {
+			path := writeConfig(t, twoSessions+block)
+			res := reconcileFile(t, SessionRoles{Session: acme})
+			if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Removed, []string{"prod-Admin"}) {
+				t.Errorf("diff %+v", d)
+			}
+			if got := profileNames(t, path); len(got) != 0 {
+				t.Errorf("profiles %v", got)
+			}
+		})
+		t.Run(header+" deletes an orphan", func(t *testing.T) {
+			path := writeConfig(t, strings.Replace(twoSessions, "acme", "other", -1)+block)
+			reconcileFile(t)
+			if got := profileNames(t, path); len(got) != 0 {
+				t.Errorf("profiles %v", got)
+			}
+		})
+	}
+}
+
+func TestReconcileShadowedBlocks(t *testing.T) {
+	shadowed := "\n[sso-session  beta ]\nsso_start_url = https://old.awsapps.com/start\n" +
+		managed("beta-prod-Admin", "beta", "222222222222", "Admin", "us-west-2", "beta-prod")
+	t.Run("stamps only the block the CLI reads", func(t *testing.T) {
+		path := writeConfig(t, shadowed+twoSessions)
+		reconcileFile(t, SessionRoles{Session: beta, Profiles: []Profile{role("beta-prod-Admin", "222222222222", "beta-prod", "Admin")}})
+		f := loadFile(t, path)
+		if f.Section("sso-session  beta ").HasKey(keySynced) || !f.Section("sso-session beta").HasKey(keySynced) {
+			t.Errorf("config:\n%v", f.Section("sso-session beta").KeysHash())
+		}
+	})
+	t.Run("removing a session or profile deletes what it shadowed", func(t *testing.T) {
+		path := writeConfig(t, shadowed+twoSessions+managed("beta-prod-Admin", "beta", "222222222222", "Admin", "us-west-2", "beta-prod"))
+		if _, err := Reconcile(nil, []string{"beta"}, nil, syncTime); err != nil {
+			t.Fatal(err)
+		}
+		sessions, err := SSOSessions()
+		if err != nil || len(sessions) != 1 || sessions[0].Name != "acme" {
+			t.Errorf("sessions %+v, %v", sessions, err)
+		}
+		if got := profileNames(t, path); len(got) != 0 {
+			t.Errorf("profiles %v", got)
+		}
+	})
+}
