@@ -137,10 +137,9 @@ var partitions = []partition{
 		regions: regexp.MustCompile(`^(us|eu|ap|sa|ca|me|af|il|mx)\-\w+\-\d+$`),
 		// The shortcut-link docs use console.aws.amazon.com as a destination:
 		// https://docs.aws.amazon.com/singlesignon/latest/userguide/createshortcutlink.html
-		// That page, and the console guide's own pages, show only the bare host.
-		// The regional form `<region>.console.aws.amazon.com` is the one
-		// RegionHome built before partitions were told apart, kept as it was;
-		// no AWS doc cited here shows it.
+		// That page and the console guide's own pages show only the bare host,
+		// so the regional form `<region>.console.aws.amazon.com` rests on use,
+		// not on an AWS doc.
 		consoleHost:  "console.aws.amazon.com",
 		regionalHost: true,
 	},
@@ -195,8 +194,8 @@ func validateDestination(destination string) error {
 
 func isConsoleHost(host string) bool {
 	host = strings.ToLower(host)
-	for _, h := range Hosts() {
-		if host == h || strings.HasSuffix(host, "."+h) {
+	for _, p := range partitions {
+		if h := p.consoleHost; host == h || strings.HasSuffix(host, "."+h) {
 			return true
 		}
 	}
