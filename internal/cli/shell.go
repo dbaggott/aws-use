@@ -33,14 +33,21 @@ aws-use() {
 `
 
 // shortAliasHook defines "au" for aws-use, unless "au" already names an alias,
-// function or command, which it leaves alone. zsh completes an alias as the
-// command it expands to; bash completes it only when given the completion
-// function, which the bash completion script defines.
+// function or command, which it leaves alone. It is a function, not an alias,
+// so an "au() {…}" later in the user's rc replaces it rather than being read as
+// "aws-use() {…}"; the function keyword keeps an earlier alias from being
+// expanded where the name is parsed. Completion follows aws-use's own, when
+// that is loaded: bash checks at Tab time, zsh when the hook is eval'd.
 const shortAliasHook = `# Short alias; "aws-use shellenv --no-alias" leaves it out.
 if ! type au >/dev/null 2>&1; then
-  alias au=aws-use
+  function au { aws-use "$@"; }
   if [ -n "${BASH_VERSION:-}" ]; then
-    complete -o default -F __start_aws-use au
+    _aws_use_complete_au() {
+      if declare -F __start_aws-use >/dev/null; then __start_aws-use "$@"; fi
+    }
+    complete -o default -F _aws_use_complete_au au
+  elif whence compdef >/dev/null 2>&1; then
+    compdef au=aws-use 2>/dev/null
   fi
 fi
 `

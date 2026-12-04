@@ -38,15 +38,20 @@ hook="$("$REAL" shellenv)"
 emitted="$(printf '%s\n' "$hook" | sed -n 's/^ *command \(.*\) "\$@"$/\1/p' | head -1)"
 hook="$(printf '%s\n' "$hook" | sed "s#$emitted#'$stub'#g")"
 
-# The hook defines "au" as an alias, and bash expands aliases in a script only
-# when told to.
-if [ -n "${BASH_VERSION:-}" ]; then shopt -s expand_aliases; fi
-
-# Before the hook is eval'd here, so "au" is still free in this shell.
 check "--no-alias leaves au undefined" "undefined" \
   "$(eval "$("$REAL" shellenv --no-alias)"; type au >/dev/null 2>&1 && echo defined || echo undefined)"
-check "an au already defined is kept" "mine" "$(au() { echo mine; }; eval "$hook"; au)"
 
+# An au the user defined before the hook is kept. Each step is its own
+# top-level line, so it is parsed after the one before has run.
+if [ -n "${BASH_VERSION:-}" ]; then shopt -s expand_aliases; fi
+alias au='echo alias-mine'
+eval "$hook"
+check "an au alias defined earlier is kept" "alias-mine" "$(au)"
+unalias au
+au() { echo function-mine; }
+eval "$hook"
+check "an au function defined earlier is kept" "function-mine" "$(au)"
+unset -f au
 eval "$hook"
 
 check "passthrough (ls)" "PASSTHROUGH: ls" "$(aws-use ls)"
@@ -70,6 +75,12 @@ unset AWS_PROFILE; au dnbg admin >/dev/null 2>&1; check "au switches" "switched-
 odd="$stubdir/it's \$HOME \`x\`"
 mkdir -p "$odd"
 cp "$REAL" "$odd/aws-use"
+# An au the user defines after the hook replaces it and leaves aws-use alone.
+au() { echo mine; }
+check "an au defined later replaces the hook's" "mine" "$(au)"
+check "an au defined later leaves aws-use working" "PASSTHROUGH: ls" "$(aws-use ls)"
+unset -f au
+
 check "binary path with shell syntax" "$("$REAL" version)" "$(eval "$("$odd/aws-use" shellenv)"; aws-use version)"
 
 echo "---- $pass passed, $fail failed ----"
