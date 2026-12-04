@@ -120,6 +120,15 @@ jobs:
           PREFIX="$RUNNER_TEMP/noauth" sh install.sh 2>&1 | tee "$RUNNER_TEMP/noauth.out"
           grep -F 'Provenance not verified: gh is not logged in' "$RUNNER_TEMP/noauth.out"
           "$RUNNER_TEMP/noauth/bin/aws-use" version
+      # An invalid token makes gh exit 1 with HTTP 401, which warns rather
+      # than blocking the install.
+      - name: gh token rejected warns and installs
+        env:
+          GH_TOKEN: bogus-token
+        run: |
+          PREFIX="$RUNNER_TEMP/badtoken" sh install.sh 2>&1 | tee "$RUNNER_TEMP/badtoken.out"
+          grep -F "Provenance not verified: gh's token was rejected" "$RUNNER_TEMP/badtoken.out"
+          "$RUNNER_TEMP/badtoken/bin/aws-use" version
       - name: gh too old warns and installs
         env:
           GH_TOKEN: ${{ github.token }}

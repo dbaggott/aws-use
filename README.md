@@ -48,13 +48,7 @@ Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet
 curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.6 sh
 ```
 
-Release archives from `v0.1.6` on carry a build provenance attestation. When `gh` is installed and logged in, `install.sh` verifies it and stops if it fails, so it cannot install an earlier release; otherwise it says provenance was not verified and installs anyway. Under `sudo sh`, `gh` runs as root, which usually has no login, so a `sudo` install is not verified. To check an archive by hand:
-
-```sh
-gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use \
-  --signer-workflow dbaggott/aws-use/.github/workflows/release.yml \
-  --source-ref refs/heads/main
-```
+`install.sh` also checks each release's build provenance when it can; [Security](#security) says what it checks and how to verify a release by hand.
 
 Only Homebrew installs shell completions. To install by hand, download `aws-use_<os>_<arch>.tar.gz` from the [releases page](https://github.com/dbaggott/aws-use/releases) and put `aws-use` on your `PATH`.
 </details>
@@ -107,6 +101,32 @@ make install     # install the checkout's build to ~/.local/bin; or PREFIX=/usr/
 
 **Releasing:** bump `VERSION` and merge to `main`. CI tags `v<VERSION>`, builds and attests the archives, then publishes the GitHub Release and updates the Homebrew formula.
 </details>
+
+## Security
+
+**How releases are built.** Only the `release` workflow builds releases, from `main`, with GoReleaser. Each release stays a draft until its archives have a build provenance attestation (from `v0.1.6` on). From `v0.1.7` on, releases are immutable: once a release is published, its archives and tag can't be changed.
+
+**What each install path checks.**
+
+* **Homebrew:** the formula's SHA-256, written by the release workflow and pushed to [`dbaggott/homebrew-tap`](https://github.com/dbaggott/homebrew-tap). There is no provenance check.
+* **`install.sh`:** the archive against the release's `checksums.txt` every time, plus its build provenance whenever `gh` is new enough and logged in. A failed provenance check stops the install, so a logged-in `gh` also refuses releases older than `v0.1.6`, which have no attestation. When it can't check, it warns and installs anyway: `gh` isn't installed, is too old, isn't logged in (which includes most `sudo` installs, since `gh` then runs as root, which usually has no login), or its token was rejected.
+
+**Verifying by hand.** Check an archive's build provenance:
+
+```sh
+gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use \
+  --signer-workflow dbaggott/aws-use/.github/workflows/release.yml \
+  --source-ref refs/heads/main
+```
+
+For releases from `v0.1.7` on, also check the release itself and an archive against it:
+
+```sh
+gh release verify v0.1.7 -R dbaggott/aws-use
+gh release verify-asset v0.1.7 aws-use_darwin_arm64.tar.gz -R dbaggott/aws-use
+```
+
+**Reporting a vulnerability.** Report it privately through [GitHub's vulnerability reporting](https://github.com/dbaggott/aws-use/security/advisories/new), not in a public issue.
 
 ## License
 
