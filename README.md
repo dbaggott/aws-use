@@ -91,7 +91,7 @@ aws-use console --print                                 # print the link instead
 <details>
 <summary>Development</summary>
 
-Needs Go 1.26+.
+Needs Go 1.26+. With [mise](https://mise.jdx.dev), the repo's `mise.toml` selects it (run `mise trust` once).
 
 ```sh
 source dev.sh    # build from the checkout and load the hook + completion into this shell
