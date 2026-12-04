@@ -26,16 +26,21 @@ changelog:
   use: github
   sort: asc
 
-# Publishes/updates the Homebrew formula in dbaggott/homebrew-tap on each
-# release. Requires a TAP_GITHUB_TOKEN secret (a PAT with write access to the
-# tap repo) in the release workflow — GITHUB_TOKEN can't push to another repo.
+# The release stays a draft until the workflow has attested its archives, so
+# nothing is public before it can be verified. The workflow publishes it.
+release:
+  draft: true
+
+# Writes the Homebrew formula for dbaggott/homebrew-tap into dist/ without
+# pushing it: its URLs would 404 while the release is a draft. The release
+# workflow commits it to the tap after publishing the release.
 brews:
   - name: aws-use
     directory: Formula
+    skip_upload: true
     repository:
       owner: dbaggott
       name: homebrew-tap
-      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
     homepage: https://github.com/dbaggott/aws-use
     description: Switch AWS SSO accounts/roles fast across multiple SSO sessions
     license: MIT
