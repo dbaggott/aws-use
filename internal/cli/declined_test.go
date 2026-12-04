@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
 )
 
@@ -66,13 +69,19 @@ func TestDeclinedPortalStillAsksWhenNamed(t *testing.T) {
 	} {
 		t.Run(name+", declined again", func(t *testing.T) {
 			betaDeclinedEarlier(t)
-			before := session(t, "beta").Declined
+			// Backdate the stamp, so a second decline within the same second
+			// still shows as a new one.
+			const before = "2026-01-01T00:00:00Z"
+			config := regexp.MustCompile(`aws_use_declined = .*`).ReplaceAllString(readConfig(t), "aws_use_declined = "+before)
+			if err := os.WriteFile(awsconfig.Path(), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			asked := declineBeta(t)
 			_, stderr, _ := capture(t, cmd)
 			if len(*asked) != 2 || !strings.HasPrefix((*asked)[0], "beta: sign-in needed") {
 				t.Errorf("asked %q", *asked)
 			}
-			if after := session(t, "beta").Declined; after == "" || after < before {
+			if after := session(t, "beta").Declined; after <= before {
 				t.Errorf("aws_use_declined %q after %q", after, before)
 			}
 			if !strings.Contains(stderr, declinedAndKept("beta")) {

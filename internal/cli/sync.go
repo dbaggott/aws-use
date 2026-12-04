@@ -105,8 +105,8 @@ var newSSOClient = sso.NewClient
 // A session whose browser sign-in is declined is skipped rather than failed,
 // and its portal can be removed in the same write. A never-synced session
 // declined and kept is stamped aws_use_declined in that write instead, so the
-// automatic sync of switch, console and ls skips it until a sync names it
-// (syncNeverSynced). It reports each session's sign-in and changes, each
+// automatic sync of switch, console and ls (syncNeverSynced) skips it until
+// one asked for directly succeeds. It reports each session's sign-in and changes, each
 // skipped role and each failure on stderr, and fails if any session failed.
 func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 	return syncOrAdd(ctx, sessions, false)
