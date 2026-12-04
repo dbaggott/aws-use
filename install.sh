@@ -61,7 +61,7 @@ verify_provenance() {
 		# A rejected token (HTTP 401) can't be caused by an attacker short of
 		# breaking TLS, so it warns like not being logged in. Every other
 		# failure, rate limits and outages included, stops the install.
-		if grep -qF 'HTTP 401' "$tmp/provenance.log"; then
+		if grep -q '^Error: HTTP 401' "$tmp/provenance.log"; then
 			provenance_unverified "gh's token was rejected (HTTP 401); check GH_TOKEN, GITHUB_TOKEN or gh auth status"
 			return
 		fi

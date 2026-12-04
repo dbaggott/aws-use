@@ -109,7 +109,7 @@ make install     # install the checkout's build to ~/.local/bin; or PREFIX=/usr/
 **What each install path checks.**
 
 * **Homebrew:** the formula's SHA-256, written by the release workflow and pushed to [`dbaggott/homebrew-tap`](https://github.com/dbaggott/homebrew-tap). There is no provenance check.
-* **`install.sh`:** the archive against the release's `checksums.txt` every time, plus its build provenance whenever `gh` is new enough and logged in. A failed provenance check stops the install. When it can't check, it warns and installs anyway: `gh` isn't installed, is too old, isn't logged in (which includes most `sudo` installs, since `gh` then runs as root, which usually has no login), or its token was rejected.
+* **`install.sh`:** the archive against the release's `checksums.txt` every time, plus its build provenance whenever `gh` is new enough and logged in. A failed provenance check stops the install, so a logged-in `gh` also refuses releases older than `v0.1.6`, which have no attestation. When it can't check, it warns and installs anyway: `gh` isn't installed, is too old, isn't logged in (which includes most `sudo` installs, since `gh` then runs as root, which usually has no login), or its token was rejected.
 
 **Verifying by hand.** Check an archive's build provenance:
 
