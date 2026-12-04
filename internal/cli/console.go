@@ -9,6 +9,7 @@ import (
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/browser"
 	"github.com/dbaggott/aws-use/internal/console"
+	"github.com/dbaggott/aws-use/internal/sso"
 	"github.com/spf13/cobra"
 )
 
@@ -74,9 +75,16 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 		return errNoPortalAdded
 	}
 
-	session, ar, err := consoleTarget(ctx, sessions, query)
+	session, ar, search, err := consoleTarget(ctx, sessions, query)
 	if err != nil {
 		return err
+	}
+	// The console signs in through the browser's own portal session, so check
+	// the role only with a CLI token that needs no browser.
+	if token, src := silentToken(ctx, session.Name, session.StartURL, session.Region); src != sso.NoToken {
+		if ar, err = verifyRole(ctx, session, ar, token, search, "opening", false); err != nil {
+			return err
+		}
 	}
 
 	destination := opts.destination
@@ -112,12 +120,12 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 // active AWS_PROFILE; anything else (no profile set, a non-SSO profile, filter
 // words given) falls through to the same catalog pick the switch uses, which
 // syncs the session first if it never has been synced. Otherwise neither needs
-// a token or the network.
-func consoleTarget(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
+// a token or the network. The search is the picker's, as resolveRole returns it.
+func consoleTarget(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, string, error) {
 	if len(query) == 0 {
 		session, ar, why := activeTarget(sessions)
 		if why == "" {
-			return session, ar, nil
+			return session, ar, "", nil
 		}
 		// Say why we're falling back rather than silently opening a picker: from
 		// the outside "aws-use console" not using AWS_PROFILE looks like a bug.

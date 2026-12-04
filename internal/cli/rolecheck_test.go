@@ -1,0 +1,253 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
+	"github.com/charmbracelet/huh"
+	"github.com/dbaggott/aws-use/internal/awsconfig"
+	"github.com/dbaggott/aws-use/internal/sso"
+)
+
+// picked is one pickRole call a test saw: the profiles offered and the search.
+type picked struct {
+	names  []string
+	search string
+}
+
+// stubPicker replaces pickRole: it records each call and chooses the profile
+// named choose, or cancels when choose is empty.
+func stubPicker(t *testing.T, choose string) *[]picked {
+	t.Helper()
+	old := pickRole
+	t.Cleanup(func() { pickRole = old })
+	var seen []picked
+	pickRole = func(roles []awsconfig.Profile, search string) (awsconfig.Profile, error) {
+		c := picked{search: search}
+		for _, r := range roles {
+			c.names = append(c.names, r.Name)
+		}
+		seen = append(seen, c)
+		for _, r := range roles {
+			if r.Name == choose {
+				return r, nil
+			}
+		}
+		return awsconfig.Profile{}, huh.ErrUserAborted
+	}
+	return &seen
+}
+
+// countLogins replaces login with one that succeeds, and counts its calls.
+func countLogins(t *testing.T) *int {
+	t.Helper()
+	n := 0
+	login = func(context.Context, string, string, string) (string, error) { n++; return "fresh", nil }
+	return &n
+}
+
+func TestSwitchMakesOneSSOCall(t *testing.T) {
+	acmeAPI, _, tr := syncedAPIs(t)
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if tr.listAccounts != 0 || tr.listRoles != 0 || tr.getRole != 1 {
+		t.Errorf("made %d ListAccounts, %d ListAccountRoles and %d GetRoleCredentials calls, want only 1 GetRoleCredentials",
+			tr.listAccounts, tr.listRoles, tr.getRole)
+	}
+	in := acmeAPI.checks[0]
+	if aws.ToString(in.AccessToken) != "token" || aws.ToString(in.AccountId) != "111111111111" || aws.ToString(in.RoleName) != "ReadOnly" {
+		t.Errorf("checked %+v", in)
+	}
+}
+
+func TestSwitchChecksTheProfileBlock(t *testing.T) {
+	acmeAPI, _, _ := syncedAPIs(t)
+	// The picker hands back a row whose IDs differ from its block's.
+	old := pickRole
+	t.Cleanup(func() { pickRole = old })
+	pickRole = func([]awsconfig.Profile, string) (awsconfig.Profile, error) {
+		return awsconfig.Profile{Name: "acme-prod-Admin", SSOSession: "acme", AccountID: "999999999999", RoleName: "Other"}, nil
+	}
+	out, stderr, err := capture(t, use("acme", "prod"))
+	if err != nil || out != "export AWS_PROFILE=acme-prod-Admin\n" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if in := acmeAPI.checks[0]; aws.ToString(in.AccountId) != "111111111111" || aws.ToString(in.RoleName) != "Admin" {
+		t.Errorf("checked %s/%s, want the block's 111111111111/Admin", aws.ToString(in.AccountId), aws.ToString(in.RoleName))
+	}
+}
+
+func TestSwitchToAGoneRole(t *testing.T) {
+	acmeAPI, _, tr := syncedAPIs(t)
+	acmeAPI.revoke("111111111111", "ReadOnly")
+	seen := stubPicker(t, "acme-prod-Admin")
+
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err != nil || out != "export AWS_PROFILE=acme-prod-Admin\n" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if !strings.Contains(stderr, "aws-use: ReadOnly in acme-prod (111111111111) is no longer assigned to you; re-syncing acme") {
+		t.Errorf("stderr doesn't say the role is gone:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "removed  acme-prod-ReadOnly") {
+		t.Errorf("stderr doesn't report the re-sync:\n%s", stderr)
+	}
+	if _, ok := awsconfig.ProfileInfo("acme-prod-ReadOnly"); ok {
+		t.Error("the gone role's block is still there")
+	}
+	if len(*seen) != 1 || (*seen)[0].search != "prod readonly" || strings.Join((*seen)[0].names, ",") != "acme-prod-Admin" {
+		t.Errorf("picker calls %+v", *seen)
+	}
+	if tr.listAccounts != 1 {
+		t.Errorf("re-synced %d sessions, want acme only", tr.listAccounts)
+	}
+}
+
+func TestSwitchToAGoneRoleCancelled(t *testing.T) {
+	acmeAPI, _, _ := syncedAPIs(t)
+	acmeAPI.revoke("111111111111", "ReadOnly")
+	stubPicker(t, "")
+	out, _, err := capture(t, use("acme", "prod", "readonly"))
+	if !errors.Is(err, huh.ErrUserAborted) || out != "" {
+		t.Errorf("cancelled pick: %q, %v", out, err)
+	}
+}
+
+func TestSwitchToAGoneRoleKeepsAnotherSessionsProfile(t *testing.T) {
+	_, betaAPI, _ := syncedAPIs(t)
+	// beta loses its role and gains one whose profile name acme's block holds.
+	betaAPI.revoke("333333333333", "Admin")
+	betaAPI.grant("444444444444", "acme-prod", "ReadOnly")
+	seen := stubPicker(t, "")
+
+	out, stderr, err := capture(t, use("beta", "admin"))
+	if err == nil || !strings.Contains(err.Error(), "no account/role left in beta") || out != "" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if p := mustProfile(t, "acme-prod-ReadOnly"); p.SSOSession != "acme" || p.AccountID != "111111111111" {
+		t.Errorf("acme's block was rewritten: %+v", p)
+	}
+	if !strings.Contains(stderr, "skipped beta acme-prod (444444444444) ReadOnly: profile acme-prod-ReadOnly already belongs to acme acme-prod (111111111111) ReadOnly") {
+		t.Errorf("no collision warning:\n%s", stderr)
+	}
+	if len(*seen) != 0 {
+		t.Errorf("a picker opened on a session left with no role: %+v", *seen)
+	}
+}
+
+func TestSwitchToAGoneRoleWhenTheResyncFails(t *testing.T) {
+	acmeAPI, _, _ := syncedAPIs(t)
+	acmeAPI.revoke("111111111111", "ReadOnly")
+	acmeAPI.fail = errors.New("throttled")
+	seen := stubPicker(t, "acme-prod-Admin")
+
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err == nil || !strings.Contains(err.Error(), "sync failed for acme") || out != "" {
+		t.Errorf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if len(*seen) != 0 {
+		t.Errorf("a picker opened: %+v", *seen)
+	}
+}
+
+func TestSwitchWithARefusedToken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answers []error
+		warns   bool
+	}{
+		"once":  {[]error{errTokenRefused}, false},
+		"twice": {[]error{errTokenRefused, errTokenRefused}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			acmeAPI, _, tr := syncedAPIs(t)
+			acmeAPI.check = checkAnswers(tc.answers...)
+			logins := countLogins(t)
+
+			out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+			if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {
+				t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+			}
+			if *logins != 1 || tr.getRole != 2 || tr.listAccounts != 0 {
+				t.Errorf("%d logins, %d checks, %d discoveries; want 1, 2 and 0", *logins, tr.getRole, tr.listAccounts)
+			}
+			if aws.ToString(acmeAPI.checks[1].AccessToken) != "fresh" {
+				t.Errorf("the second check used token %q", aws.ToString(acmeAPI.checks[1].AccessToken))
+			}
+			if warned := strings.Contains(stderr, "could not check ReadOnly"); warned != tc.warns {
+				t.Errorf("warned %v, want %v:\n%s", warned, tc.warns, stderr)
+			}
+		})
+	}
+}
+
+func TestSwitchWhenTheCheckFails(t *testing.T) {
+	acmeAPI, _, tr := syncedAPIs(t)
+	acmeAPI.check = checkAnswers(&ssotypes.TooManyRequestsException{Message: aws.String("Rate exceeded")})
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if !strings.Contains(stderr, "aws-use: could not check ReadOnly in acme-prod (111111111111)") ||
+		!strings.Contains(stderr, "switching anyway") {
+		t.Errorf("no warning:\n%s", stderr)
+	}
+	if tr.listAccounts != 0 {
+		t.Error("a failed check re-synced")
+	}
+}
+
+func TestConsoleChecksOnlyWithASilentToken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src    sso.TokenSource
+		checks int
+	}{
+		"expired":   {sso.NoToken, 0},
+		"cached":    {sso.Cached, 1},
+		"refreshed": {sso.Refreshed, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, tr := syncedAPIs(t)
+			silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) {
+				if tc.src == sso.NoToken {
+					return "", sso.NoToken
+				}
+				return "token", tc.src
+			}
+			// stubAWS fails the test on a browser sign-in.
+			out, stderr, err := capture(t, consoleCmd("beta", "prod"))
+			if err != nil || !strings.Contains(out, "333333333333") {
+				t.Fatalf("console: %q, %v\n%s", out, err, stderr)
+			}
+			if tr.getRole != tc.checks {
+				t.Errorf("%d checks, want %d", tr.getRole, tc.checks)
+			}
+		})
+	}
+}
+
+func TestConsoleOnAGoneRole(t *testing.T) {
+	acmeAPI, _, _ := syncedAPIs(t)
+	acmeAPI.revoke("111111111111", "ReadOnly")
+	seen := stubPicker(t, "acme-prod-Admin")
+	t.Setenv("AWS_PROFILE", "acme-prod-ReadOnly")
+
+	out, stderr, err := capture(t, consoleCmd())
+	if err != nil || !strings.Contains(out, "role_name=Admin") {
+		t.Fatalf("console: %q, %v\n%s", out, err, stderr)
+	}
+	if !strings.Contains(stderr, "no longer assigned to you") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+	if _, ok := awsconfig.ProfileInfo("acme-prod-ReadOnly"); ok {
+		t.Error("the gone role's block is still there")
+	}
+	if len(*seen) != 1 || (*seen)[0].search != "" {
+		t.Errorf("picker calls %+v", *seen)
+	}
+}

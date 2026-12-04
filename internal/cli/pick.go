@@ -28,7 +28,8 @@ func pickOne(title string, options []string) (string, error) {
 
 // pickRole asks the user to choose one of roles, with query already typed into
 // the search box. roles is in the order to show before anything is typed.
-func pickRole(roles []awsconfig.Profile, query string) (awsconfig.Profile, error) {
+// Swapped out by tests.
+var pickRole = func(roles []awsconfig.Profile, query string) (awsconfig.Profile, error) {
 	labels := make([]string, len(roles))
 	for i, r := range roles {
 		labels[i] = fmt.Sprintf("%-24s  %-12s  %s", r.AccountName, r.AccountID, r.RoleName)
