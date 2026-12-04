@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/match"
 	"github.com/dbaggott/aws-use/internal/sso"
+	"github.com/dbaggott/aws-use/internal/usage"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
@@ -158,6 +160,7 @@ func runUse(ctx context.Context, query []string) error {
 
 	fmt.Fprint(os.Stderr, rowHeader())
 	fmt.Fprint(os.Stderr, rowLine(true, session.Name, p.AccountName, p.AccountID, p.RoleName))
+	recordUse(p)
 
 	// The shell hook captures stdout via command substitution, so a piped stdout
 	// means we're running under the hook: print only the export line for it to
@@ -208,7 +211,7 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 	if err != nil {
 		return awsconfig.SSOSession{}, awsconfig.Profile{}, "", err
 	}
-	currentFirst(roles)
+	orderRoles(roles)
 	search := strings.Join(terms, " ")
 	withSession := len(sessions) > 1
 	results := match.Rank(roleFields(roles, withSession), search)
@@ -349,6 +352,34 @@ func roleFields(roles []awsconfig.Profile, withSession bool) [][]string {
 		}
 	}
 	return fields
+}
+
+// now is the clock frecency is measured with, swapped out by tests.
+var now = time.Now
+
+// orderRoles puts roles in the order the picker shows before anything is
+// typed: the active AWS_PROFILE first, then by frecency, highest first, and
+// otherwise in the order given. match.Rank sorts stably, so with a query this
+// order decides only among results of equal tier and score.
+func orderRoles(roles []awsconfig.Profile) {
+	h, at := usage.Load(), now()
+	slices.SortStableFunc(roles, func(a, b awsconfig.Profile) int {
+		return cmp.Compare(h.Frecency(useKey(b), at), h.Frecency(useKey(a), at))
+	})
+	currentFirst(roles)
+}
+
+// useKey is the usage key of a catalog profile's role.
+func useKey(p awsconfig.Profile) string {
+	return usage.Key(p.SSOSession, p.AccountID, p.RoleName)
+}
+
+// recordUse counts a use of p's role for frecency. A failed write is reported
+// on stderr and goes no further: the history only ranks the picker.
+func recordUse(p awsconfig.Profile) {
+	if err := usage.Record(useKey(p), now()); err != nil {
+		fmt.Fprintf(os.Stderr, "aws-use: could not record the use of %s: %v\n", p.Name, err)
+	}
 }
 
 // currentFirst moves the profile that is the active AWS_PROFILE to the front,

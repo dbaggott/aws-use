@@ -155,11 +155,13 @@ func (s *stubSSO) grant(id, name string, roles ...string) *stubSSO {
 
 // stubAWS replaces the SSO client and token source for one test: acme gets
 // the us-east-1 stub and beta the us-west-2 one. Tokens are handed out without
-// a login, and HOME is emptied so no real token cache is read. Profiles are
-// named {account}-{role}, leaving the session out, so names can collide.
+// a login, and HOME and XDG_STATE_HOME are emptied so no real token cache or
+// usage history is read. Profiles are named {account}-{role}, leaving the
+// session out, so names can collide.
 func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("AWS_PROFILE", "")
 	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{account}-{role}")
 	tr = &tracker{inflight: map[string]int{}, maxInflight: map[string]int{}}
