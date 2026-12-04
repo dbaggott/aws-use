@@ -58,6 +58,13 @@ verify_provenance() {
 	0) echo "Verified build provenance for $asset ($tag)." ;;
 	4) provenance_unverified "gh is not logged in" ;;
 	*)
+		# A rejected token (HTTP 401) can't be caused by an attacker short of
+		# breaking TLS, so it warns like not being logged in. Every other
+		# failure, rate limits and outages included, stops the install.
+		if grep -qF 'HTTP 401' "$tmp/provenance.log"; then
+			provenance_unverified "gh's token was rejected (HTTP 401); check GH_TOKEN, GITHUB_TOKEN or gh auth status"
+			return
+		fi
 		cat "$tmp/provenance.log" >&2
 		die "provenance verification failed for $asset ($tag); gh's output is above"
 		;;

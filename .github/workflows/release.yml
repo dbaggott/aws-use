@@ -6,7 +6,9 @@ name: release
 # attestation, which `gh attestation verify` checks. Only after that does the
 # workflow publish the release and push the Homebrew formula GoReleaser wrote
 # to dbaggott/homebrew-tap, so nothing is public before it is attested.
-# Pushes that don't change VERSION find the tag already present and no-op.
+# Pushes that don't change VERSION find the tag already present and no-op. A
+# manual dispatch from any branch other than main is skipped, since install.sh
+# only accepts provenance for refs/heads/main.
 #
 # A re-run finds the tag and skips the rest, and only the run that built the
 # archives may attest them, so a failure before publishing means a fresh run:
@@ -35,6 +37,8 @@ permissions:
 
 jobs:
   release:
+    # Dispatch can target any branch; only ever release from main.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
