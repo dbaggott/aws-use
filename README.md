@@ -62,7 +62,6 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 | `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. Alias: `open`. |
-| `aws-use login [session]` | Log in to a session. Rarely needed: switching logs in when it has to. |
 | `aws-use shellenv` | Print the shell hook. |
 
 ```sh

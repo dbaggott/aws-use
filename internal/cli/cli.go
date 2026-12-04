@@ -75,10 +75,7 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 	// never run by hand — hide it so it doesn't clutter help or tab-completion.
 	root.CompletionOptions.HiddenDefaultCmd = true
 
-	root.AddGroup(
-		&cobra.Group{ID: "core", Title: "Commands:"},
-		&cobra.Group{ID: "auth", Title: "Authentication:"},
-	)
+	root.AddGroup(&cobra.Group{ID: "core", Title: "Commands:"})
 
 	root.AddCommand(
 		// Internal: the shell hook invokes this as `aws-use use …`. Hidden — you
@@ -106,26 +103,14 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 			RunE:    func(cmd *cobra.Command, args []string) error { return runCurrent() },
 		},
 		newConsoleCmd(),
-		&cobra.Command{
-			Use:   "login [session]",
-			Short: "Authenticate an SSO session (usually automatic)",
-			Long: `Refresh the browser sign-in for an SSO session.
-
-You rarely need this: switching and "sync" log in automatically. It's mainly for
-pre-authenticating or scripting.`,
-			GroupID: "auth",
-			Args:    cobra.MaximumNArgs(1),
-			RunE:    func(cmd *cobra.Command, args []string) error { return runLogin(cmd.Context(), args) },
-		},
 		// Hidden from help/completion (still runnable): setup you do once, and the
 		// hook is already documented in the long description, README, and caveats.
 		&cobra.Command{
-			Use:     "shellenv",
-			Short:   "Print the shell hook to add to your shell rc",
-			Hidden:  true,
-			GroupID: "auth",
-			Args:    cobra.NoArgs,
-			RunE:    func(cmd *cobra.Command, args []string) error { fmt.Print(shellHook()); return nil },
+			Use:    "shellenv",
+			Short:  "Print the shell hook to add to your shell rc",
+			Hidden: true,
+			Args:   cobra.NoArgs,
+			RunE:   func(cmd *cobra.Command, args []string) error { fmt.Print(shellHook()); return nil },
 		},
 		// Hidden from help/completion (still runnable): the --version flag covers it.
 		&cobra.Command{
@@ -301,25 +286,6 @@ func runLs() error {
 	if len(unsynced) > 0 {
 		return fmt.Errorf("left out sessions never synced: %s", strings.Join(unsynced, ", "))
 	}
-	return nil
-}
-
-func runLogin(ctx context.Context, args []string) error {
-	sessions, err := awsconfig.SSOSessions()
-	if err != nil {
-		return err
-	}
-	if len(sessions) == 0 {
-		return fmt.Errorf("no [sso-session] blocks in %s", awsconfig.Path())
-	}
-	session, _, err := resolveSession(sessions, args)
-	if err != nil {
-		return err
-	}
-	if _, err := sso.Login(ctx, session.Name, session.StartURL, session.Region); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "✓ logged in to %s\n", session.Name)
 	return nil
 }
 
