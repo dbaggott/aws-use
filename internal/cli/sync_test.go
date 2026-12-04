@@ -414,7 +414,7 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 		t.Errorf("asked %q, want %q", *asked, want)
 	}
 	if !strings.Contains(stderr, "acme: signed in (cached token)\nacme:\n  added    acme-prod-Admin\n") ||
-		!strings.Contains(stderr, "beta: skipped (sign-in declined)\n") {
+		!strings.Contains(stderr, declinedAndKept("beta")) {
 		t.Errorf("stderr:\n%s", stderr)
 	}
 	if strings.Contains(stderr, "failed") || strings.Contains(stderr, "delete its [sso-session") {
@@ -425,6 +425,9 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 	}
 	if _, ok := awsconfig.ProfileInfo("beta-prod-Admin"); ok {
 		t.Error("the declined session was synced")
+	}
+	if session(t, "beta").Declined == "" {
+		t.Error("the decline was not recorded")
 	}
 
 	answers(t, map[string]bool{"beta: sign-in needed": true})
@@ -438,6 +441,31 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 	if _, ok := awsconfig.ProfileInfo("beta-prod-Admin"); !ok {
 		t.Error("the accepted session wasn't synced")
 	}
+	if session(t, "beta").Declined != "" {
+		t.Error("the sync left aws_use_declined")
+	}
+}
+
+// declinedAndKept is a sync's report on a never-synced session whose sign-in
+// was declined and its portal kept.
+func declinedAndKept(name string) string {
+	return name + ": skipped (sign-in declined); switch, console and ls will skip it until you run `aws-use sync " + name + "`\n"
+}
+
+// session returns the configured session named name.
+func session(t *testing.T, name string) awsconfig.SSOSession {
+	t.Helper()
+	sessions, err := awsconfig.SSOSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("no session %s in %+v", name, sessions)
+	return awsconfig.SSOSession{}
 }
 
 func TestSyncReportsHowEachSessionSignedIn(t *testing.T) {

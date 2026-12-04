@@ -62,7 +62,9 @@ type Result struct {
 
 // Reconcile makes the managed profiles of every session in want match its
 // desired set, in one load-modify-write of the config file, and stamps each of
-// those sessions' [sso-session] blocks with aws_use_synced = now. It first
+// those sessions' [sso-session] blocks with aws_use_synced = now, deleting any
+// aws_use_declined there. It stamps the [sso-session] block of each session in
+// declined with aws_use_declined = now. It first
 // writes the [sso-session] block of each session marked Add, and fails,
 // writing nothing, if a block of that name is already there. It deletes
 // the [sso-session] block of each session in remove, and with it that
@@ -79,7 +81,7 @@ type Result struct {
 // another session's managed block (of a session outside this sync, or of one
 // that still computes the name), or when an earlier role in SortProfiles order
 // took a name nobody held.
-func Reconcile(want []SessionRoles, remove []string, now time.Time) (Result, error) {
+func Reconcile(want []SessionRoles, remove, declined []string, now time.Time) (Result, error) {
 	f, err := load()
 	if err != nil {
 		return Result{}, err
@@ -87,7 +89,7 @@ func Reconcile(want []SessionRoles, remove []string, now time.Time) (Result, err
 	if err := addSessions(f, want); err != nil {
 		return Result{}, err
 	}
-	res := reconcile(f, want, remove, now)
+	res := reconcile(f, want, remove, declined, now)
 	path := Path()
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -144,7 +146,7 @@ func addSessions(f *ini.File, want []SessionRoles) error {
 	return nil
 }
 
-func reconcile(f *ini.File, want []SessionRoles, remove []string, now time.Time) Result {
+func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now time.Time) Result {
 	removed := map[string]bool{}
 	for _, name := range remove {
 		if _, err := f.GetSection("sso-session " + name); err == nil {
@@ -308,6 +310,12 @@ func reconcile(f *ini.File, want []SessionRoles, remove []string, now time.Time)
 	for _, w := range want {
 		if sec, err := f.GetSection("sso-session " + w.Session.Name); err == nil {
 			sec.Key(keySynced).SetValue(stamp)
+			sec.DeleteKey(keyDeclined)
+		}
+	}
+	for _, name := range declined {
+		if sec, err := f.GetSection("sso-session " + name); err == nil {
+			sec.Key(keyDeclined).SetValue(stamp)
 		}
 	}
 

@@ -20,6 +20,10 @@ type SSOSession struct {
 	// Synced is the block's aws_use_synced value: when `aws-use sync` last
 	// synced the session, as an RFC3339 UTC time, or empty if it never has.
 	Synced string
+	// Declined is the block's aws_use_declined value: when the session's
+	// sign-in was declined, and its portal kept, before it had ever synced, as
+	// an RFC3339 UTC time, or empty. A sync that succeeds clears it.
+	Declined string
 }
 
 // Profile is a [profile NAME] block backed by an SSO session.
@@ -39,6 +43,7 @@ const (
 	keyManaged     = "aws_use_managed"
 	keyAccountName = "aws_use_account_name"
 	keySynced      = "aws_use_synced"
+	keyDeclined    = "aws_use_declined"
 )
 
 // Path returns the AWS config file path, honoring AWS_CONFIG_FILE.
@@ -92,6 +97,7 @@ func SSOSessions() ([]SSOSession, error) {
 			StartURL: value(sec, "sso_start_url"),
 			Region:   value(sec, "sso_region"),
 			Synced:   value(sec, keySynced),
+			Declined: value(sec, keyDeclined),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

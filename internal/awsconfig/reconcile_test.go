@@ -41,7 +41,7 @@ func managed(name, session, accountID, roleName, region, accountName string) str
 
 func reconcileFile(t *testing.T, want ...SessionRoles) Result {
 	t.Helper()
-	res, err := Reconcile(want, nil, syncTime)
+	res, err := Reconcile(want, nil, nil, syncTime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestReconcileSecondSyncChangesOnlyTheStamp(t *testing.T) {
 	reconcileFile(t, want)
 	first, _ := os.ReadFile(path)
 
-	res, err := Reconcile([]SessionRoles{want}, nil, syncTime.Add(time.Hour))
+	res, err := Reconcile([]SessionRoles{want}, nil, nil, syncTime.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestReconcileAddsASession(t *testing.T) {
 func TestReconcileNeverOverwritesASession(t *testing.T) {
 	path := writeConfig(t, twoSessions)
 	for _, name := range []string{"acme", "ACME"} {
-		_, err := Reconcile([]SessionRoles{{Session: SSOSession{Name: name, StartURL: "https://other.awsapps.com/start", Region: "us-east-1"}, Add: true}}, nil, syncTime)
+		_, err := Reconcile([]SessionRoles{{Session: SSOSession{Name: name, StartURL: "https://other.awsapps.com/start", Region: "us-east-1"}, Add: true}}, nil, nil, syncTime)
 		if err == nil || !strings.Contains(err.Error(), "already has an [sso-session acme] block") {
 			t.Errorf("adding %s: %v", name, err)
 		}
@@ -443,4 +443,49 @@ func TestReconcileNeverOverwritesASession(t *testing.T) {
 			t.Errorf("adding %s changed the config:\n%s", name, b)
 		}
 	}
+}
+
+func TestReconcileDeclined(t *testing.T) {
+	t.Run("stamps a declined session with no other change", func(t *testing.T) {
+		path := writeConfig(t, twoSessions)
+		res, err := Reconcile(nil, nil, []string{"beta"}, syncTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Diffs) != 0 {
+			t.Errorf("diffs %+v", res.Diffs)
+		}
+		b, _ := os.ReadFile(path)
+		want := strings.Replace(twoSessions, "sso_region = us-west-2\n", "sso_region = us-west-2\naws_use_declined = 2026-12-04T22:30:00Z\n", 1)
+		if string(b) != want {
+			t.Errorf("config:\n%s\nwant:\n%s", b, want)
+		}
+		sessions, err := SSOSessions()
+		if err != nil || sessions[1].Declined != "2026-12-04T22:30:00Z" || sessions[0].Declined != "" {
+			t.Errorf("sessions %+v, %v", sessions, err)
+		}
+	})
+	t.Run("stamps alongside a sync", func(t *testing.T) {
+		path := writeConfig(t, twoSessions)
+		res, err := Reconcile([]SessionRoles{{Session: acme, Profiles: []Profile{role("prod-Admin", "111111111111", "prod", "Admin")}}}, nil, []string{"beta"}, syncTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Added, []string{"prod-Admin"}) {
+			t.Errorf("diff %+v", d)
+		}
+		f := loadFile(t, path)
+		if f.Section("sso-session acme").HasKey("aws_use_declined") ||
+			f.Section("sso-session beta").Key("aws_use_declined").String() != "2026-12-04T22:30:00Z" {
+			t.Errorf("acme %v, beta %v", f.Section("sso-session acme").KeysHash(), f.Section("sso-session beta").KeysHash())
+		}
+	})
+	t.Run("a sync clears it", func(t *testing.T) {
+		path := writeConfig(t, strings.Replace(twoSessions, "sso_region = us-east-1\n", "sso_region = us-east-1\naws_use_declined = 2026-12-01T00:00:00Z\n", 1))
+		reconcileFile(t, SessionRoles{Session: acme})
+		sec := loadFile(t, path).Section("sso-session acme")
+		if sec.HasKey("aws_use_declined") || sec.Key("aws_use_synced").String() != "2026-12-04T22:30:00Z" {
+			t.Errorf("acme %v", sec.KeysHash())
+		}
+	})
 }
