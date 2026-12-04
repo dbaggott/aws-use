@@ -32,13 +32,31 @@ aws-use() {
 }
 `
 
-// shellHook returns the hook with this binary's absolute path substituted in.
-func shellHook() string {
+// shortAliasHook defines "au" for aws-use, unless "au" already names an alias,
+// function or command, which it leaves alone. zsh completes an alias as the
+// command it expands to; bash completes it only when given the completion
+// function, which the bash completion script defines.
+const shortAliasHook = `# Short alias; "aws-use shellenv --no-alias" leaves it out.
+if ! type au >/dev/null 2>&1; then
+  alias au=aws-use
+  if [ -n "${BASH_VERSION:-}" ]; then
+    complete -o default -F __start_aws-use au
+  fi
+fi
+`
+
+// shellHook returns the hook with this binary's absolute path substituted in,
+// followed by the "au" alias when shortAlias is set.
+func shellHook(shortAlias bool) string {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
 		exe = "aws-use"
 	}
-	return fmt.Sprintf(shellHookFmt, shellQuote(exe))
+	hook := fmt.Sprintf(shellHookFmt, shellQuote(exe))
+	if shortAlias {
+		hook += shortAliasHook
+	}
+	return hook
 }
 
 // shellQuote single-quotes s for POSIX shells, so no character in it — `$`,

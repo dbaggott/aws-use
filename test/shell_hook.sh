@@ -37,6 +37,16 @@ hook="$("$REAL" shellenv)"
 # The emitted path is single-quoted, so the capture includes its quotes.
 emitted="$(printf '%s\n' "$hook" | sed -n 's/^ *command \(.*\) "\$@"$/\1/p' | head -1)"
 hook="$(printf '%s\n' "$hook" | sed "s#$emitted#'$stub'#g")"
+
+# The hook defines "au" as an alias, and bash expands aliases in a script only
+# when told to.
+if [ -n "${BASH_VERSION:-}" ]; then shopt -s expand_aliases; fi
+
+# Before the hook is eval'd here, so "au" is still free in this shell.
+check "--no-alias leaves au undefined" "undefined" \
+  "$(eval "$("$REAL" shellenv --no-alias)"; type au >/dev/null 2>&1 && echo defined || echo undefined)"
+check "an au already defined is kept" "mine" "$(au() { echo mine; }; eval "$hook"; au)"
+
 eval "$hook"
 
 check "passthrough (ls)" "PASSTHROUGH: ls" "$(aws-use ls)"
@@ -52,6 +62,8 @@ unset AWS_PROFILE; aws-use dnbg admin >/dev/null 2>&1; check "query switch" "swi
 # `login` is no longer a command, so the hook runs it as a switch filter word.
 unset AWS_PROFILE; aws-use login >/dev/null 2>&1; check "login is a filter word" "switched-login" "${AWS_PROFILE:-}"
 unset AWS_PROFILE; aws-use use foo >/dev/null 2>&1; check "explicit use (stripped)" "switched-foo" "${AWS_PROFILE:-}"
+check "au passes through" "PASSTHROUGH: ls" "$(au ls)"
+unset AWS_PROFILE; au dnbg admin >/dev/null 2>&1; check "au switches" "switched-dnbg" "${AWS_PROFILE:-}"
 
 # The hook embeds the binary's own path, so a path with shell syntax in it
 # must reach the binary literally rather than be expanded by the eval.

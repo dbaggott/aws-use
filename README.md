@@ -37,6 +37,8 @@ Both end by printing the shell hook to add to `~/.zshrc` or `~/.bashrc`. It's re
 eval "$(aws-use shellenv)"
 ```
 
+The hook also makes `au` a short alias for `aws-use`, so `au acme prod admin` works too. It leaves `au` alone when that name is already an alias, function or command; `eval "$(aws-use shellenv --no-alias)"` leaves the alias out altogether.
+
 The first time you run `aws-use`, it asks for your AWS access portal's start URL, its SSO region and a name for the portal's session, signs you in, and syncs every account and role you can assume. To add another portal later, run `aws-use sync <start-url>`; run `aws-use sync` when your access changes.
 
 <details>
@@ -63,7 +65,7 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. When your CLI session is signed in, it checks the role the way switching does. Alias: `open`. |
 | `aws-use logout [session…]` | Sign out of every SSO session, or only the ones named: end each session on AWS, then delete its cached token and the role credentials the AWS CLI cached for its profiles, as `aws sso logout` does. Credentials a program already holds stay valid until they expire, and the browser's portal sign-in, which `console` uses, is separate. |
-| `aws-use shellenv` | Print the shell hook. |
+| `aws-use shellenv [--no-alias]` | Print the shell hook, which also makes `au` an alias for `aws-use` unless `--no-alias` is given. |
 
 ```sh
 aws-use console --region us-west-2                      # land on a region's console home
