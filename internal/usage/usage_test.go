@@ -78,7 +78,7 @@ func TestRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := Record("other", t0); err != nil {
+	if err := Record("other", t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,7 +135,7 @@ func TestRecordPrunes(t *testing.T) {
 func TestLoadReadsAsEmpty(t *testing.T) {
 	for name, body := range map[string]string{
 		"corrupt":       "{not json",
-		"other version": `{"version": 2, "roles": {"a": {"count": 9, "last": "2026-12-04T12:00:00Z"}}}`,
+		"older version": `{"version": 0, "roles": {"a": {"count": 9, "last": "2026-12-04T12:00:00Z"}}}`,
 		"no roles":      `{"version": 1}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -179,5 +179,38 @@ func TestUnreadableFile(t *testing.T) {
 	}
 	if err := Record("a", t0); err == nil {
 		t.Error("Record over an unreadable file succeeded")
+	}
+}
+
+func TestNewerVersionIsLeftAlone(t *testing.T) {
+	path := stateDir(t)
+	body := `{"version": 2, "roles": {"a": {"count": 9, "last": "2026-12-04T12:00:00Z"}}}`
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if h := Load(); len(h.Roles) != 0 {
+		t.Errorf("roles %v, want none", h.Roles)
+	}
+	if err := Record("a", t0); err == nil {
+		t.Error("Record over a newer format succeeded")
+	}
+	if data, _ := os.ReadFile(path); string(data) != body {
+		t.Errorf("file rewritten: %s", data)
+	}
+}
+
+func TestRecordMovesAFutureUseToNow(t *testing.T) {
+	stateDir(t)
+	if err := Record("ahead", t0.Add(365*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record("other", t0); err != nil {
+		t.Fatal(err)
+	}
+	if e := Load().Roles["ahead"]; e.Count != 1 || !e.Last.Equal(t0) {
+		t.Errorf("ahead: %+v, want 1 use at %v", e, t0)
 	}
 }

@@ -79,9 +79,12 @@ func load() (History, error) {
 		return empty, err
 	}
 	var h History
-	if json.Unmarshal(data, &h) != nil || h.Version != version {
-		// Corrupt, or another version: start over, as a missing file does.
+	if json.Unmarshal(data, &h) != nil || h.Version < version {
 		return empty, nil
+	}
+	if h.Version > version {
+		// A newer aws-use's history: this one reads it as empty but leaves it.
+		return empty, fmt.Errorf("%s is format version %d, newer than this aws-use reads", path, h.Version)
 	}
 	if h.Roles == nil {
 		h.Roles = map[string]Entry{}
@@ -120,8 +123,9 @@ func recencyWeight(age time.Duration) float64 {
 
 // Record counts a use of key at now and writes the history back, dropping
 // entries last used more than 90 days before now. Two concurrent Records can
-// lose one count, which a ranking hint can afford. A file that exists but
-// can't be read is left as it is.
+// lose one count, which a ranking hint can afford. A file that can't be read,
+// or is in a newer format, is left as it is. A use dated after now, by a clock
+// since set back, is moved to now, so it ages and is pruned from there.
 func Record(key string, now time.Time) error {
 	h, err := load()
 	if err != nil {
@@ -130,8 +134,11 @@ func Record(key string, now time.Time) error {
 	e := h.Roles[key]
 	h.Roles[key] = Entry{Count: e.Count + 1, Last: now.UTC()}
 	for k, e := range h.Roles {
-		if now.Sub(e.Last) > pruneAfter {
+		switch {
+		case now.Sub(e.Last) > pruneAfter:
 			delete(h.Roles, k)
+		case e.Last.After(now):
+			h.Roles[k] = Entry{Count: e.Count, Last: now.UTC()}
 		}
 	}
 	data, err := json.MarshalIndent(h, "", "  ")
