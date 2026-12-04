@@ -5,11 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
+	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
+	oidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
 )
 
 // The expected names are sha1 of the key botocore's SSOCredentialFetcher
@@ -69,26 +72,39 @@ func TestLogout(t *testing.T) {
 	admin, ops := Role{"111111111111", "Admin"}, Role{"222222222222", "Ops"}
 	live := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	expired := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
-	refused := errors.New("refused")
+	down := errors.New("network down")
+	liveToken := &cachedToken{AccessToken: "tok", Region: "eu-west-1", ExpiresAt: live}
+	staleToken := &cachedToken{AccessToken: "old", Region: "eu-west-1", ExpiresAt: expired, RefreshToken: "r"}
 
 	cases := []struct {
 		name        string
 		token       *cachedToken
 		roleCreds   bool
+		refreshed   string // the token refresh mints; "" with refreshErr
+		refreshErr  error
 		apiErr      error
-		wantCall    bool
+		wantCall    string // the token Logout is called with, if any
+		wantRegion  string
 		wantRemoved bool
 		wantEndErr  error
 	}{
-		{name: "live token", token: &cachedToken{AccessToken: "tok", Region: "eu-west-1", ExpiresAt: live}, roleCreds: true, wantCall: true, wantRemoved: true},
-		{name: "expired token is deleted without the call", token: &cachedToken{AccessToken: "tok", ExpiresAt: expired}, wantRemoved: true},
+		{name: "live token", token: liveToken, roleCreds: true, wantCall: "tok", wantRegion: "eu-west-1", wantRemoved: true},
+		{name: "token without a region uses the session's", token: &cachedToken{AccessToken: "tok", ExpiresAt: live}, wantCall: "tok", wantRegion: "us-east-1", wantRemoved: true},
+		{name: "expired token is refreshed to end the session", token: staleToken, refreshed: "new", wantCall: "new", wantRegion: "eu-west-1", wantRemoved: true},
+		{name: "expired token with no refresh token", token: &cachedToken{AccessToken: "old", ExpiresAt: expired}, refreshErr: errNoRefreshToken, wantRemoved: true},
+		{name: "refused refresh: the session is over", token: staleToken, refreshErr: &oidctypes.InvalidGrantException{}, wantRemoved: true},
+		{name: "failed refresh still deletes", token: staleToken, refreshErr: down, wantRemoved: true, wantEndErr: down},
+		{name: "refused token: the session is over", token: liveToken, apiErr: &ssotypes.UnauthorizedException{}, wantCall: "tok", wantRegion: "eu-west-1", wantRemoved: true},
+		{name: "failed call still deletes", token: liveToken, roleCreds: true, apiErr: down, wantCall: "tok", wantRegion: "eu-west-1", wantRemoved: true, wantEndErr: down},
 		{name: "role credentials alone", roleCreds: true, wantRemoved: true},
-		{name: "refused call still deletes", token: &cachedToken{AccessToken: "tok", Region: "eu-west-1", ExpiresAt: live}, roleCreds: true, apiErr: refused, wantCall: true, wantRemoved: true, wantEndErr: refused},
 		{name: "nothing cached"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
+			oldRefresh := refresh
+			t.Cleanup(func() { refresh = oldRefresh })
+			refresh = func(context.Context, string, string) (string, error) { return c.refreshed, c.refreshErr }
 			if c.token != nil {
 				if err := writeToken("dnbg", *c.token); err != nil {
 					t.Fatal(err)
@@ -98,26 +114,25 @@ func TestLogout(t *testing.T) {
 			if c.roleCreds {
 				creds = append(creds, writeRoleCredentials(t, "dnbg", admin), writeRoleCredentials(t, "dnbg", ops))
 			}
-			otherToken := cachedToken{AccessToken: "other", ExpiresAt: live}
-			if err := writeToken("acme", otherToken); err != nil {
+			if err := writeToken("acme", cachedToken{AccessToken: "other", ExpiresAt: live}); err != nil {
 				t.Fatal(err)
 			}
 			otherCreds := writeRoleCredentials(t, "acme", admin)
 
 			api := &stubLogout{err: c.apiErr}
-			res, err := Logout(context.Background(), api.newClient, "dnbg", []Role{admin, ops})
+			res, err := Logout(context.Background(), api.newClient, "dnbg", "us-east-1", []Role{admin, ops})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if res.Removed != c.wantRemoved || !errors.Is(res.EndErr, c.wantEndErr) {
 				t.Errorf("result %+v, want Removed %v, EndErr %v", res, c.wantRemoved, c.wantEndErr)
 			}
-			if c.wantCall {
-				if len(api.tokens) != 1 || api.tokens[0] != "tok" || api.region != "eu-west-1" {
-					t.Errorf("Logout calls %v in %q, want one with the cached token in its region", api.tokens, api.region)
-				}
-			} else if len(api.tokens) != 0 {
-				t.Errorf("unexpected Logout calls %v", api.tokens)
+			var want []string
+			if c.wantCall != "" {
+				want = []string{c.wantCall}
+			}
+			if !slices.Equal(api.tokens, want) || api.region != c.wantRegion {
+				t.Errorf("Logout calls %v in %q, want %v in %q", api.tokens, api.region, want, c.wantRegion)
 			}
 			for _, p := range append(creds, cachePath("dnbg")) {
 				if exists(p) {

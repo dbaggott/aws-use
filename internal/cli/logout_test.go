@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -101,5 +102,39 @@ func TestLogoutUnknownSession(t *testing.T) {
 	}
 	if len(acmeAPI.logouts) != 0 {
 		t.Error("a session was signed out despite the unknown name")
+	}
+}
+
+func TestLogoutSessionNamedTwice(t *testing.T) {
+	writeConfig(t, logoutConfig)
+	acmeAPI, _, _ := stubAWS(t)
+	seedCache(t, "acme", "us-east-1", "111111111111", "Admin")
+
+	if err := runLogout(context.Background(), []string{"acme", "ACME"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(acmeAPI.logouts) != 1 {
+		t.Errorf("logouts %v, want one", acmeAPI.logouts)
+	}
+}
+
+// A session AWS didn't end fails the command, though its files are gone and
+// the other sessions are still signed out.
+func TestLogoutSessionNotEnded(t *testing.T) {
+	writeConfig(t, logoutConfig)
+	acmeAPI, betaAPI, _ := stubAWS(t)
+	acmeAPI.logoutErr = errors.New("network down")
+	acmeToken, _ := seedCache(t, "acme", "us-east-1", "111111111111", "Admin")
+	seedCache(t, "beta", "us-west-2", "222222222222", "Ops")
+
+	err := runLogout(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "acme: signed out on this machine, but AWS didn't end the session: network down") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(acmeToken); err == nil {
+		t.Error("acme's token left behind")
+	}
+	if len(betaAPI.logouts) != 1 {
+		t.Errorf("beta logouts %v, want one", betaAPI.logouts)
 	}
 }

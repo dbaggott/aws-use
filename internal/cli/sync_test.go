@@ -62,15 +62,17 @@ type stubSSO struct {
 	checks []*ssoapi.GetRoleCredentialsInput
 	check  func(s *stubSSO, in *ssoapi.GetRoleCredentialsInput) error
 	hang   bool // GetRoleCredentials waits for its context to end
-	// logouts records the access token of each Logout call.
-	logouts []string
+	// logouts records the access token of each Logout call; logoutErr answers
+	// them.
+	logouts   []string
+	logoutErr error
 }
 
 func (s *stubSSO) Logout(_ context.Context, in *ssoapi.LogoutInput, _ ...func(*ssoapi.Options)) (*ssoapi.LogoutOutput, error) {
 	s.tr.mu.Lock()
 	defer s.tr.mu.Unlock()
 	s.logouts = append(s.logouts, aws.ToString(in.AccessToken))
-	return &ssoapi.LogoutOutput{}, nil
+	return &ssoapi.LogoutOutput{}, s.logoutErr
 }
 
 // errRoleGone is the generic API error the portal returns for an account and

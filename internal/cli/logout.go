@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
@@ -22,7 +23,7 @@ func newLogoutCmd() *cobra.Command {
 		Short: "Sign out of your SSO sessions",
 		Long: `Sign out of every SSO session, or only the sessions you name. For each, aws-use
 ends the session on AWS, then deletes its cached token and the role credentials
-the AWS CLI cached for it, as "aws sso logout" does.
+the AWS CLI cached for its profiles, as "aws sso logout" does.
 
 Credentials a program already holds stay valid on AWS until they expire: AWS
 can't revoke them. The browser's portal sign-in, which "console" uses, is
@@ -52,7 +53,9 @@ func runLogout(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
-			named = append(named, s)
+			if !slices.Contains(named, s) {
+				named = append(named, s)
+			}
 		}
 		sessions = named
 	}
@@ -63,7 +66,7 @@ func runLogout(ctx context.Context, args []string) error {
 
 	var failed []error
 	for _, s := range sessions {
-		if err := logoutSession(ctx, s.Name, profiles); err != nil {
+		if err := logoutSession(ctx, s, profiles); err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", s.Name, err))
 		}
 	}
@@ -72,26 +75,26 @@ func runLogout(ctx context.Context, args []string) error {
 
 // logoutSession signs one session out, clearing the CLI's cached credentials
 // for every profile on it, managed or not, and reports what it did on stderr.
-func logoutSession(ctx context.Context, session string, profiles []awsconfig.Profile) error {
+func logoutSession(ctx context.Context, session awsconfig.SSOSession, profiles []awsconfig.Profile) error {
 	var roles []sso.Role
 	for _, p := range profiles {
-		if p.SSOSession == session {
+		if p.SSOSession == session.Name {
 			roles = append(roles, sso.Role{AccountID: p.AccountID, RoleName: p.RoleName})
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, logoutTimeout)
 	defer cancel()
 	newClient := func(region string) (sso.LogoutClient, error) { return newSSOClient(region) }
-	res, err := sso.Logout(ctx, newClient, session, roles)
+	res, err := sso.Logout(ctx, newClient, session.Name, session.Region, roles)
 	switch {
 	case err != nil:
 		return err
 	case res.EndErr != nil:
-		fmt.Fprintf(os.Stderr, "%s: signed out on this machine, but AWS didn't end the session: %v\n", session, res.EndErr)
+		return fmt.Errorf("signed out on this machine, but AWS didn't end the session: %w", res.EndErr)
 	case res.Removed:
-		fmt.Fprintf(os.Stderr, "%s: signed out\n", session)
+		fmt.Fprintf(os.Stderr, "%s: signed out\n", session.Name)
 	default:
-		fmt.Fprintf(os.Stderr, "%s: not signed in\n", session)
+		fmt.Fprintf(os.Stderr, "%s: not signed in\n", session.Name)
 	}
 	return nil
 }

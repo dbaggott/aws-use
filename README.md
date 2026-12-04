@@ -62,7 +62,7 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 | `aws-use ls` | List every account/role you can assume. `*` marks the active one. |
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. When your CLI session is signed in, it checks the role the way switching does. Alias: `open`. |
-| `aws-use logout [session…]` | Sign out of every SSO session, or only the ones named: end each session on AWS, then delete its cached token and the role credentials the AWS CLI cached for it, as `aws sso logout` does. Credentials a program already holds stay valid until they expire, and the browser's portal sign-in, which `console` uses, is separate. |
+| `aws-use logout [session…]` | Sign out of every SSO session, or only the ones named: end each session on AWS, then delete its cached token and the role credentials the AWS CLI cached for its profiles, as `aws sso logout` does. Credentials a program already holds stay valid until they expire, and the browser's portal sign-in, which `console` uses, is separate. |
 | `aws-use shellenv` | Print the shell hook. |
 
 ```sh

@@ -58,7 +58,8 @@ func completeSessions(max int) cobra.CompletionFunc {
 		}
 		var out []string
 		for _, s := range sessions {
-			if strings.HasPrefix(s.Name, toComplete) && !slices.Contains(args, s.Name) {
+			given := slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(a, s.Name) })
+			if strings.HasPrefix(s.Name, toComplete) && !given {
 				out = append(out, s.Name)
 			}
 		}

@@ -14,6 +14,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
+	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
+	oidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
 )
 
 // LogoutClient is the part of the SSO API logout uses.
@@ -33,21 +35,25 @@ type LogoutResult struct {
 	// Removed is whether anything was cached for the session: its token or a
 	// role's credentials.
 	Removed bool
-	// EndErr is why AWS did not end the session the cached token belonged to.
-	// The local files are removed regardless.
+	// EndErr is why AWS was not told to end a session the cache could still
+	// reach. The local files are removed regardless.
 	EndErr error
 }
 
 // Logout signs a session out the way `aws sso logout` does, for this session
-// alone: it ends the session on AWS with its cached access token, then deletes
-// the token cache and the credentials the AWS CLI cached for the session's
-// roles. An expired token is deleted without the call, since AWS refuses it.
+// alone: it ends the session on AWS, then deletes the token cache and the
+// credentials the AWS CLI cached for the session's roles. An expired access
+// token is first refreshed, since its refresh token keeps the session alive.
 // Role credentials already handed out stay valid on AWS until they expire; the
-// SSO API can't revoke them.
-func Logout(ctx context.Context, newClient func(region string) (LogoutClient, error), sessionName string, roles []Role) (LogoutResult, error) {
+// SSO API can't revoke them. region is the session's sso_region, used when the
+// token cache doesn't name one.
+func Logout(ctx context.Context, newClient func(region string) (LogoutClient, error), sessionName, region string, roles []Role) (LogoutResult, error) {
 	var res LogoutResult
-	if t, ok := loadToken(sessionName); ok && live(t) {
-		res.EndErr = endSession(ctx, newClient, t)
+	if t, ok := loadToken(sessionName); ok {
+		if t.Region != "" {
+			region = t.Region
+		}
+		res.EndErr = endSession(ctx, newClient, sessionName, region, t)
 	}
 	removed, err := remove(cachePath(sessionName))
 	if err != nil {
@@ -64,17 +70,42 @@ func Logout(ctx context.Context, newClient func(region string) (LogoutClient, er
 	return res, nil
 }
 
-func live(t cachedToken) bool {
+// unexpired is whether AWS would still accept t. Unlike ValidToken it keeps no
+// margin: a token with seconds left still holds a session to end.
+func unexpired(t cachedToken) bool {
 	exp, err := time.Parse(time.RFC3339, t.ExpiresAt)
 	return t.AccessToken != "" && err == nil && time.Now().Before(exp)
 }
 
-func endSession(ctx context.Context, newClient func(region string) (LogoutClient, error), t cachedToken) error {
-	client, err := newClient(t.Region)
+// refresh is Refresh, swapped out by tests.
+var refresh = Refresh
+
+// endSession ends the session t belongs to on AWS. A token or refresh token AWS
+// refuses means the session is already over, which is not an error.
+func endSession(ctx context.Context, newClient func(region string) (LogoutClient, error), sessionName, region string, t cachedToken) error {
+	token := t.AccessToken
+	if !unexpired(t) {
+		var err error
+		token, err = refresh(ctx, sessionName, region)
+		var invalidGrant *oidctypes.InvalidGrantException
+		var expired *oidctypes.ExpiredTokenException
+		var invalidClient *oidctypes.InvalidClientException
+		switch {
+		case errors.Is(err, errNoRefreshToken), errors.As(err, &invalidGrant), errors.As(err, &expired), errors.As(err, &invalidClient):
+			return nil
+		case err != nil:
+			return err
+		}
+	}
+	client, err := newClient(region)
 	if err != nil {
 		return err
 	}
-	_, err = client.Logout(ctx, &sso.LogoutInput{AccessToken: aws.String(t.AccessToken)})
+	_, err = client.Logout(ctx, &sso.LogoutInput{AccessToken: aws.String(token)})
+	var unauthorized *ssotypes.UnauthorizedException
+	if errors.As(err, &unauthorized) {
+		return nil
+	}
 	return err
 }
 
@@ -108,7 +139,7 @@ func cliCacheDir() string {
 
 // pyJSONString quotes s as Python's json.dumps does by default: ASCII only,
 // with every other character as a lowercase \uXXXX escape (a surrogate pair
-// beyond the BMP), so the hash matches the AWS CLI's for any session name.
+// beyond the BMP).
 func pyJSONString(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
