@@ -114,7 +114,8 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 	betaAPI = &stubSSO{session: "beta", tr: tr}
 	byRegion := map[string]*stubSSO{"us-east-1": acmeAPI, "us-west-2": betaAPI}
 
-	oldClient, oldToken := newSSOClient, acquireToken
+	oldClient, oldToken, oldKeys := newSSOClient, acquireToken, enterKeys
+	enterKeys = func() <-chan struct{} { return nil }
 	newSSOClient = func(region string) (sso.Client, error) {
 		tr.mu.Lock()
 		tr.clients++
@@ -122,7 +123,7 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		return byRegion[region], nil
 	}
 	acquireToken = func(context.Context, string, string, string) (string, error) { return "token", nil }
-	t.Cleanup(func() { newSSOClient, acquireToken = oldClient, oldToken })
+	t.Cleanup(func() { newSSOClient, acquireToken, enterKeys = oldClient, oldToken, oldKeys })
 	return acmeAPI, betaAPI, tr
 }
 
@@ -287,6 +288,58 @@ func TestSyncFailureLeavesTheSessionAlone(t *testing.T) {
 	after, _ := awsconfig.SSOSessions()
 	if after[1].Synced != before[1].Synced {
 		t.Errorf("beta aws_use_synced moved: %q -> %q", before[1].Synced, after[1].Synced)
+	}
+}
+
+func TestSyncEnterSkipsASignIn(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, betaAPI, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	betaAPI.grant("333333333333", "beta-prod", "Admin")
+
+	keys := make(chan struct{}, 1)
+	keys <- struct{}{} // typed before any sign-in: must not skip acme
+	enterKeys = func() <-chan struct{} { return keys }
+	notes := map[string]string{}
+	acquireToken = func(ctx context.Context, session, _, _ string) (string, error) {
+		notes[session] = sso.SignInNote(ctx)
+		if session == "acme" {
+			return "token", nil // cached
+		}
+		// beta's browser sign-in waits on a dead portal until Enter.
+		keys <- struct{}{}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+
+	stderr, err := syncAll(t)
+	if err == nil {
+		t.Error("sync should fail when a sign-in is skipped")
+	}
+	if !strings.Contains(stderr, "beta: sync failed: sign-in skipped") {
+		t.Errorf("stderr doesn't report the skip:\n%s", stderr)
+	}
+	if _, ok := awsconfig.ProfileInfo("acme-prod-Admin"); !ok {
+		t.Error("the other session wasn't synced")
+	}
+	if _, ok := awsconfig.ProfileInfo("beta-prod-Admin"); ok {
+		t.Error("the skipped session was synced")
+	}
+	if notes["beta"] != " — press Enter to skip this session" {
+		t.Errorf("sign-in note = %q", notes["beta"])
+	}
+
+	// Without a terminal on stdin there is nothing to press, and no note.
+	enterKeys = func() <-chan struct{} { return nil }
+	acquireToken = func(ctx context.Context, session, _, _ string) (string, error) {
+		notes[session] = sso.SignInNote(ctx)
+		return "token", nil
+	}
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if notes["beta"] != "" {
+		t.Errorf("sign-in note without a terminal = %q", notes["beta"])
 	}
 }
 

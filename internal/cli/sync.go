@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -76,8 +79,9 @@ var newSSOClient = sso.NewClient
 func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 	failed := make([]error, len(sessions))
 	tokens := make([]string, len(sessions))
+	keys := enterKeys()
 	for i, s := range sessions {
-		tokens[i], failed[i] = acquireToken(ctx, s.Name, s.StartURL, s.Region)
+		tokens[i], failed[i] = signIn(ctx, s, keys)
 	}
 
 	found := discoverAll(ctx, sessions, tokens, failed)
@@ -125,6 +129,68 @@ func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 	}
 	return nil
 }
+
+// errSkipped is a session's failure when Enter skipped its sign-in.
+var errSkipped = errors.New("sign-in skipped")
+
+// signIn gets a session's token. With keys (stdin is a terminal), a browser
+// sign-in says that Enter skips it, and an Enter while it waits cancels that
+// sign-in alone, failing the session with errSkipped so a dead portal doesn't
+// hold up the rest of the sync. Ctrl-C still ends the whole command.
+func signIn(ctx context.Context, s awsconfig.SSOSession, keys <-chan struct{}) (string, error) {
+	if keys == nil {
+		return acquireToken(ctx, s.Name, s.StartURL, s.Region)
+	}
+	// An Enter pressed before this sign-in began is not meant for it.
+	select {
+	case <-keys:
+	default:
+	}
+	ctx, cancel := context.WithCancel(sso.WithSignInNote(ctx, " — press Enter to skip this session"))
+	defer cancel()
+	skipped, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		select {
+		case <-keys:
+			close(skipped)
+			cancel()
+		case <-done:
+		}
+	}()
+	tok, err := acquireToken(ctx, s.Name, s.StartURL, s.Region)
+	close(done)
+	if err != nil {
+		select {
+		case <-skipped:
+			return "", errSkipped
+		default:
+		}
+	}
+	return tok, err
+}
+
+// enterKeys returns a channel that receives each Enter typed on stdin, or nil
+// when stdin isn't a terminal. One reader serves every sync in the process.
+// Swapped out by tests.
+var enterKeys = sync.OnceValue(func() <-chan struct{} {
+	if !isatty.IsTerminal(os.Stdin.Fd()) {
+		return nil
+	}
+	keys := make(chan struct{}, 1)
+	go func() {
+		r := bufio.NewReader(os.Stdin)
+		for {
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+			select {
+			case keys <- struct{}{}:
+			default: // one pending Enter is enough
+			}
+		}
+	}()
+	return keys
+})
 
 // discoverAll discovers the account/roles of every session not already failed,
 // all at once, recording each session's failure in failed.
