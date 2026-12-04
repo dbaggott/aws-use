@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stands in for a gh that predates `gh attestation verify --source-ref`: its
+# help lacks the flag, and any other attestation call fails as an old gh's
+# would. Everything else goes to REAL_GH.
+case "$*" in
+"attestation verify --help")
+	echo "Verify the integrity and provenance of an artifact"
+	echo "  -R, --repo string   Repository name in the format <owner>/<repo>"
+	exit 0
+	;;
+--version)
+	echo "gh version 2.49.0 (2024-04-30)"
+	exit 0
+	;;
+attestation*)
+	echo "unknown flag: --source-ref" >&2
+	exit 1
+	;;
+esac
+exec "${REAL_GH:?REAL_GH must name the real gh}" "$@"
