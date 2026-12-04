@@ -146,6 +146,9 @@ func AcquireToken(ctx context.Context, sessionName, startURL, region string) (st
 // local browser + 127.0.0.1 callback) by default; set AWS_USE_DEVICE_AUTH to use
 // the device-authorization flow instead, which suits headless/remote shells.
 func Login(ctx context.Context, sessionName, startURL, region string) (string, error) {
+	// The browser comes up over the terminal, so say which portal it is for
+	// before it does.
+	fmt.Fprintf(os.Stderr, "%s: signing in (%s)\n", sessionName, startURL)
 	if os.Getenv("AWS_USE_DEVICE_AUTH") != "" {
 		return loginDeviceCode(ctx, sessionName, startURL, region)
 	}
@@ -404,7 +407,7 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 
 	results := make(chan callbackResult, 1)
 	mux := http.NewServeMux()
-	mux.Handle("/oauth/callback", callbackHandler(state, results))
+	mux.Handle("/oauth/callback", callbackHandler(sessionName, state, results))
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	defer func() { _ = srv.Shutdown(context.Background()) }()
@@ -502,7 +505,7 @@ type callbackResult struct {
 // An error redirect is accepted without a state too, since the user would
 // otherwise wait out the timeout; the worst a local process can do with that
 // is abort the sign-in.
-func callbackHandler(state string, results chan<- callbackResult) http.HandlerFunc {
+func callbackHandler(sessionName, state string, results chan<- callbackResult) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		qs := r.URL.Query()
 		got := qs.Get("state")
@@ -518,7 +521,9 @@ func callbackHandler(state string, results chan<- callbackResult) http.HandlerFu
 			http.Error(w, "aws-use: no authorization code", http.StatusBadRequest)
 			res.err = errors.New("no authorization code in callback")
 		default:
-			_, _ = fmt.Fprintln(w, "aws-use: sign-in complete — you can close this window.")
+			// Plain text, so a session name can't become markup.
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = fmt.Fprintf(w, "aws-use: signed in to %s — you can close this window.\n", sessionName)
 			res.code = qs.Get("code")
 		}
 		select {

@@ -116,6 +116,7 @@ func syncSessions(ctx context.Context, sessions []awsconfig.SSOSession) error {
 	for i, s := range sessions {
 		if failed[i] != nil {
 			fmt.Fprintf(os.Stderr, "%s: sync failed: %v\n", s.Name, failed[i])
+			fmt.Fprintf(os.Stderr, "  (if this portal is gone, delete its [sso-session %s] block from %s; the next sync removes its profiles)\n", s.Name, awsconfig.Path())
 			bad = append(bad, s.Name)
 		}
 	}

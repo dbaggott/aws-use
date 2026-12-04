@@ -272,6 +272,9 @@ func TestSyncFailureLeavesTheSessionAlone(t *testing.T) {
 	if !strings.Contains(stderr, "beta: sync failed: listing accounts: throttled") {
 		t.Errorf("stderr doesn't name the failure:\n%s", stderr)
 	}
+	if !strings.Contains(stderr, "delete its [sso-session beta] block") {
+		t.Errorf("stderr doesn't say how to retire a dead portal:\n%s", stderr)
+	}
 	if _, ok := awsconfig.ProfileInfo("acme-dev-Admin"); !ok {
 		t.Error("the healthy session's change wasn't written")
 	}
