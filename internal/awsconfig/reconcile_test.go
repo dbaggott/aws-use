@@ -489,3 +489,39 @@ func TestReconcileDeclined(t *testing.T) {
 		}
 	})
 }
+
+func TestReconcilePaddedSessionHeader(t *testing.T) {
+	padded := strings.Replace(twoSessions, "[sso-session beta]", "[sso-session  beta ]", 1)
+	t.Run("stamps a synced session", func(t *testing.T) {
+		writeConfig(t, strings.Replace(padded, "sso_region = us-west-2\n", "sso_region = us-west-2\naws_use_declined = 2026-12-01T00:00:00Z\n", 1))
+		reconcileFile(t, SessionRoles{Session: beta})
+		sessions, err := SSOSessions()
+		if err != nil || sessions[1].Name != "beta" || sessions[1].Synced != "2026-12-04T22:30:00Z" || sessions[1].Declined != "" {
+			t.Errorf("sessions %+v, %v", sessions, err)
+		}
+	})
+	t.Run("stamps a declined session", func(t *testing.T) {
+		writeConfig(t, padded)
+		if _, err := Reconcile(nil, nil, []string{"beta"}, syncTime); err != nil {
+			t.Fatal(err)
+		}
+		sessions, err := SSOSessions()
+		if err != nil || sessions[1].Name != "beta" || sessions[1].Declined != "2026-12-04T22:30:00Z" {
+			t.Errorf("sessions %+v, %v", sessions, err)
+		}
+	})
+	t.Run("removes a session and its profiles", func(t *testing.T) {
+		writeConfig(t, padded+managed("beta-prod-Admin", "beta", "222222222222", "Admin", "us-west-2", "beta-prod"))
+		res, err := Reconcile(nil, []string{"beta"}, nil, syncTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := diffOf(t, res, "beta"); !d.PortalRemoved || !reflect.DeepEqual(d.Removed, []string{"beta-prod-Admin"}) {
+			t.Errorf("diff %+v", d)
+		}
+		sessions, err := SSOSessions()
+		if err != nil || len(sessions) != 1 || sessions[0].Name != "acme" {
+			t.Errorf("sessions %+v, %v", sessions, err)
+		}
+	})
+}
