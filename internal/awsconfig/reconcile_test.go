@@ -594,4 +594,17 @@ func TestReconcileShadowedBlocks(t *testing.T) {
 			t.Errorf("profiles %v", got)
 		}
 	})
+	t.Run("a deleted managed block leaves a hand-written one it shadowed", func(t *testing.T) {
+		writeConfig(t, twoSessions+"\n[profile  beta-prod-Admin ]\noutput = json\n"+
+			managed("beta-prod-Admin", "beta", "222222222222", "Admin", "us-west-2", "beta-prod"))
+		reconcileFile(t, SessionRoles{Session: beta})
+		f, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sec := lookup(f, profileBlock, "beta-prod-Admin")
+		if sec == nil || sec.Key("output").String() != "json" || isManaged(sec) {
+			t.Error("hand-written block lost")
+		}
+	})
 }

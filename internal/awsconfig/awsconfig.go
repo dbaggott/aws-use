@@ -125,9 +125,13 @@ func profileFrom(name string, sec *ini.Section) Profile {
 		AccountID:   value(sec, "sso_account_id"),
 		RoleName:    value(sec, "sso_role_name"),
 		Region:      value(sec, "region"),
-		Managed:     strings.EqualFold(value(sec, keyManaged), "true"),
+		Managed:     isManaged(sec),
 		AccountName: value(sec, keyAccountName),
 	}
+}
+
+func isManaged(sec *ini.Section) bool {
+	return strings.EqualFold(value(sec, keyManaged), "true")
 }
 
 // value reads a key without adding it: ini's Section.Key creates a missing key,

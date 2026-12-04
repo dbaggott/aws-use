@@ -87,6 +87,7 @@ func TestShellWords(t *testing.T) {
 		`profile #x`:        {"profile", "#x"},
 		`profile a b`:       {"profile", "a", "b"},
 		`profile`:           {"profile"},
+		"profile caf\xe9":   {"profile", "caf\xe9"},
 		`profile "unclosed`: nil,
 		`profile trailing\`: nil,
 	} {

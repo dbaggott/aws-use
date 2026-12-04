@@ -149,7 +149,9 @@ func addSessions(f *ini.File, want []SessionRoles) error {
 func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now time.Time) Result {
 	removed := map[string]bool{}
 	for _, name := range remove {
-		removed[name] = deleteBlock(f, ssoSessionBlock, name)
+		if deleteBlock(f, ssoSessionBlock, name) {
+			removed[name] = true
+		}
 	}
 	configured := map[string]bool{}
 	for _, b := range blocks(f, ssoSessionBlock) {
@@ -195,7 +197,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 	// Managed blocks of sessions that are no longer configured.
 	for _, p := range profiles(f) {
 		if p.Managed && !configured[p.SSOSession] {
-			deleteBlock(f, profileBlock, p.Name)
+			deleteBlock(f, managedProfileBlock, p.Name)
 			delete(existing, p.Name)
 			d := diffFor(p.SSOSession)
 			d.Removed = append(d.Removed, p.Name)
@@ -295,7 +297,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 	}
 	for _, olds := range freed {
 		for _, name := range olds {
-			deleteBlock(f, profileBlock, name)
+			deleteBlock(f, managedProfileBlock, name)
 			d := diffFor(existing[name].SSOSession)
 			d.Removed = append(d.Removed, name)
 		}
@@ -344,7 +346,7 @@ func moveProfile(f *ini.File, from, to string) {
 			_ = nk.AddNestedValue(v) // fails only without AllowNestedValues, which load sets
 		}
 	}
-	deleteBlock(f, profileBlock, from)
+	deleteBlock(f, managedProfileBlock, from)
 }
 
 // writeProfile sets p's keys on its block, creating the block if needed. A key

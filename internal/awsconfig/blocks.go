@@ -24,6 +24,12 @@ func profileBlock(sec *ini.Section) (string, bool) {
 	return headerName(sec.Name(), "profile")
 }
 
+// managedProfileBlock is a profile block `aws-use sync` owns.
+func managedProfileBlock(sec *ini.Section) (string, bool) {
+	name, ok := profileBlock(sec)
+	return name, ok && isManaged(sec)
+}
+
 // headerName reads a section header the way botocore does: a header that
 // starts with kind, and splits into exactly two shell words, names the block
 // in its second word. So "profile  dev ", "profile\tdev" and `profile "dev"`
@@ -45,34 +51,37 @@ func shellWords(s string) ([]string, bool) {
 	var words []string
 	var word strings.Builder
 	inWord, escaped := false, false
-	var quote rune
-	for _, r := range s {
+	var quote byte
+	// Every byte shlex treats specially is ASCII, so the rest pass through
+	// as they are, valid UTF-8 or not.
+	for i := 0; i < len(s); i++ {
+		c := s[i]
 		switch {
 		case escaped:
 			// Inside double quotes a backslash escapes only " and \.
-			if quote == '"' && r != '"' && r != '\\' {
-				word.WriteRune('\\')
+			if quote == '"' && c != '"' && c != '\\' {
+				word.WriteByte('\\')
 			}
-			word.WriteRune(r)
+			word.WriteByte(c)
 			escaped = false
-		case r == '\\' && quote != '\'':
+		case c == '\\' && quote != '\'':
 			escaped, inWord = true, true
 		case quote != 0:
-			if r == quote {
+			if c == quote {
 				quote = 0
 			} else {
-				word.WriteRune(r)
+				word.WriteByte(c)
 			}
-		case r == '"' || r == '\'':
-			quote, inWord = r, true
-		case strings.ContainsRune(" \t\r\n", r):
+		case c == '"' || c == '\'':
+			quote, inWord = c, true
+		case strings.IndexByte(" \t\r\n", c) >= 0:
 			if inWord {
 				words = append(words, word.String())
 				word.Reset()
 				inWord = false
 			}
 		default:
-			word.WriteRune(r)
+			word.WriteByte(c)
 			inWord = true
 		}
 	}
@@ -120,8 +129,8 @@ func lookup(f *ini.File, kind blockKind, name string) *ini.Section {
 	return nil
 }
 
-// deleteBlock deletes every section naming the block, so that none it
-// shadowed takes its place, and reports whether there was one.
+// deleteBlock deletes every section of a kind naming the block, so that none
+// of that kind it shadowed takes its place, and reports whether there was one.
 func deleteBlock(f *ini.File, kind blockKind, name string) bool {
 	found := false
 	for _, sec := range f.Sections() {
