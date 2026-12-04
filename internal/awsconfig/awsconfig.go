@@ -55,7 +55,8 @@ func load() (*ini.File, error) {
 	return f, nil
 }
 
-// SSOSessions returns every [sso-session NAME] block, sorted by name.
+// SSOSessions returns every [sso-session NAME] block, sorted by name. A block
+// whose sso_region isn't a region code is an error naming that session.
 func SSOSessions() ([]SSOSession, error) {
 	f, err := load()
 	if err != nil {
@@ -69,7 +70,6 @@ func SSOSessions() ([]SSOSession, error) {
 		}
 		name = strings.TrimSpace(name)
 		r := sec.Key("sso_region").String()
-		// The region is built into the SSO sign-in URL's host.
 		if err := region.Validate(r); err != nil {
 			return nil, fmt.Errorf("[sso-session %s] sso_region: %w", name, err)
 		}
