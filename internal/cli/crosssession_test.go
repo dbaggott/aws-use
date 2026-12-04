@@ -74,12 +74,12 @@ func TestRoleLabels(t *testing.T) {
 		{SSOSession: "acme", AccountName: "acme-prod", AccountID: "111111111111", RoleName: "Admin"},
 		{SSOSession: "beta", AccountName: "beta-prod", AccountID: "333333333333", RoleName: "Admin"},
 	}
-	for i, l := range roleLabels(two) {
+	for i, l := range roleLabels(two, true) {
 		if !strings.HasPrefix(l, two[i].SSOSession+" ") {
 			t.Errorf("two sessions: row %q doesn't lead with its session", l)
 		}
 	}
-	if l := roleLabels(two[:1])[0]; strings.HasPrefix(l, "acme ") || !strings.HasPrefix(l, "acme-prod ") {
+	if l := roleLabels(two[:1], false)[0]; strings.HasPrefix(l, "acme ") || !strings.HasPrefix(l, "acme-prod ") {
 		t.Errorf("one session: row %q", l)
 	}
 }
@@ -208,5 +208,41 @@ func TestGoneRoleRepicksInItsSessionOnly(t *testing.T) {
 	}
 	if tr.listAccounts != 1 {
 		t.Errorf("re-synced %d sessions, want acme only", tr.listAccounts)
+	}
+}
+
+// corpInAcme syncs acme with an account whose name doesn't contain "acme", and
+// beta with no roles at all, so a word like "acm" matches only acme's session.
+func corpInAcme(t *testing.T) (acmeAPI *stubSSO, tr *tracker) {
+	t.Helper()
+	writeConfig(t, twoPortals)
+	acmeAPI, _, tr = stubAWS(t)
+	acmeAPI.grant("111111111111", "corp-prod", "Admin", "ReadOnly")
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	return acmeAPI, tr
+}
+
+func TestSessionFieldWithOneSessionHoldingRoles(t *testing.T) {
+	corpInAcme(t)
+	out, stderr, err := capture(t, use("acm", "readonly"))
+	if err != nil || out != "export AWS_PROFILE=corp-prod-ReadOnly\n" {
+		t.Errorf("switch: %q, %v\n%s", out, err, stderr)
+	}
+}
+
+func TestGoneRoleRepickMatchesSessions(t *testing.T) {
+	acmeAPI, _ := corpInAcme(t)
+	acmeAPI.revoke("111111111111", "ReadOnly")
+	seen := stubPicker(t, "corp-prod-Admin")
+	out, stderr, err := capture(t, use("acm", "readonly"))
+	if err != nil || out != "export AWS_PROFILE=corp-prod-Admin\n" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	// The search "acm readonly" matched through the session field, so the
+	// reopened picker matches sessions too.
+	if len(*seen) != 1 || !(*seen)[0].withSession || (*seen)[0].search != "acm readonly" {
+		t.Errorf("picker calls %+v", *seen)
 	}
 }

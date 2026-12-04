@@ -14,10 +14,10 @@ import (
 )
 
 // pickRole asks the user to choose one of roles, with query already typed into
-// the search box. roles is in the order to show before anything is typed.
-// Swapped out by tests.
-var pickRole = func(roles []awsconfig.Profile, query string) (awsconfig.Profile, error) {
-	i, err := runPicker("account / role", roleLabels(roles), roleFields(roles), query)
+// the search box. roles is in the order to show before anything is typed, and
+// withSession is roleFields'. Swapped out by tests.
+var pickRole = func(roles []awsconfig.Profile, query string, withSession bool) (awsconfig.Profile, error) {
+	i, err := runPicker("account / role", roleLabels(roles, withSession), roleFields(roles, withSession), query)
 	if err != nil {
 		return awsconfig.Profile{}, err
 	}
@@ -25,10 +25,9 @@ var pickRole = func(roles []awsconfig.Profile, query string) (awsconfig.Profile,
 }
 
 // roleLabels are the picker's rows for roles: account name, account ID and
-// role, led by the session when roles span more than one.
-func roleLabels(roles []awsconfig.Profile) []string {
+// role, led by the session when withSession.
+func roleLabels(roles []awsconfig.Profile, withSession bool) []string {
 	labels := make([]string, len(roles))
-	withSession := spansSessions(roles)
 	for i, r := range roles {
 		labels[i] = fmt.Sprintf("%-24s  %-12s  %s", r.AccountName, r.AccountID, r.RoleName)
 		if withSession {

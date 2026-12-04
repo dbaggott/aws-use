@@ -145,7 +145,7 @@ func TestRankingAcrossSessions(t *testing.T) {
 	if got, ok, picks := lookup(one, "acme"); !ok || got.AccountName != "acme" {
 		t.Errorf("one session, acme: switched %v to %s, picks %v", ok, got.AccountName, picks)
 	}
-	for _, f := range roleFields(one) {
+	for _, f := range roleFields(one, false) {
 		if len(f) != 3 {
 			t.Errorf("one session: fields %v", f)
 		}
@@ -161,9 +161,14 @@ var readmeRoles = []awsconfig.Profile{
 }
 
 // lookup is the command-line half of resolveRole: the role a query names
-// outright, or else the ranked roles the picker would open with.
+// outright, or else the ranked roles the picker would open with. Every session
+// is a field when roles span more than one.
 func lookup(roles []awsconfig.Profile, query string) (awsconfig.Profile, bool, []string) {
-	results := match.Rank(roleFields(roles), query)
+	withSession := false
+	for _, r := range roles {
+		withSession = withSession || r.SSOSession != roles[0].SSOSession
+	}
+	results := match.Rank(roleFields(roles, withSession), query)
 	if i, ok := match.Unambiguous(results); ok {
 		return roles[i], true, nil
 	}

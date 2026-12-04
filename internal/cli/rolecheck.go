@@ -70,7 +70,8 @@ func checkRole(ctx context.Context, s awsconfig.SSOSession, block awsconfig.Prof
 
 // repickGone handles a role the portal no longer assigns: it says so, re-syncs
 // the session so the role's profile is removed, and reopens the picker on the
-// session's refreshed catalog. A failed re-sync fails, and so does one that
+// session's refreshed catalog, matching as the list the role was picked from
+// did. A failed re-sync fails, and so does one that
 // leaves the role in the catalog, rather than offer the role again.
 func repickGone(ctx context.Context, s awsconfig.SSOSession, gone awsconfig.Profile, search string) (awsconfig.Profile, error) {
 	fmt.Fprintf(os.Stderr, "aws-use: %s in %s is no longer assigned to you; re-syncing %s\n",
@@ -91,6 +92,10 @@ func repickGone(ctx context.Context, s awsconfig.SSOSession, gone awsconfig.Prof
 	if len(roles) == 0 {
 		return awsconfig.Profile{}, fmt.Errorf("no account/role left in %s after the re-sync", s.Name)
 	}
+	sessions, err := awsconfig.SSOSessions()
+	if err != nil {
+		return awsconfig.Profile{}, err
+	}
 	currentFirst(roles)
-	return pickRole(roles, search)
+	return pickRole(roles, search, len(sessions) > 1)
 }

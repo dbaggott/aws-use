@@ -210,7 +210,8 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 	}
 	currentFirst(roles)
 	search := strings.Join(terms, " ")
-	results := match.Rank(roleFields(roles), search)
+	withSession := len(sessions) > 1
+	results := match.Rank(roleFields(roles, withSession), search)
 	if len(results) == 0 {
 		return awsconfig.SSOSession{}, awsconfig.Profile{}, search,
 			fmt.Errorf("no account/role in %s matches %q", strings.Join(names, ", "), search)
@@ -218,7 +219,7 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 	var p awsconfig.Profile
 	if i, ok := match.Unambiguous(results); ok {
 		p = roles[i]
-	} else if p, err = pickRole(roles, search); err != nil {
+	} else if p, err = pickRole(roles, search, withSession); err != nil {
 		return awsconfig.SSOSession{}, awsconfig.Profile{}, search, err
 	}
 	for _, s := range listed {
@@ -336,9 +337,10 @@ func catalog(sessions ...string) ([]awsconfig.Profile, error) {
 }
 
 // roleFields is what a query is matched against for each role: account name,
-// account ID and role name, and the session too when roles span more than one.
-func roleFields(roles []awsconfig.Profile) [][]string {
-	withSession := spansSessions(roles)
+// account ID and role name, and the session too when withSession. A caller sets
+// it when more than one session is configured: with one, a word equal to its
+// name would match every role exactly, and none could be unambiguous.
+func roleFields(roles []awsconfig.Profile, withSession bool) [][]string {
 	fields := make([][]string, len(roles))
 	for i, r := range roles {
 		fields[i] = []string{r.AccountName, r.AccountID, r.RoleName}
@@ -347,16 +349,6 @@ func roleFields(roles []awsconfig.Profile) [][]string {
 		}
 	}
 	return fields
-}
-
-// spansSessions reports whether roles come from more than one session.
-func spansSessions(roles []awsconfig.Profile) bool {
-	for _, r := range roles {
-		if r.SSOSession != roles[0].SSOSession {
-			return true
-		}
-	}
-	return false
 }
 
 // currentFirst moves the profile that is the active AWS_PROFILE to the front,
