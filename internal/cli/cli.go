@@ -21,7 +21,7 @@ var Version = "dev"
 
 // profileTemplate controls the profile names `sync` writes. Tokens: {session},
 // {account}, {role}. Overridable with AWS_USE_PROFILE_TEMPLATE.
-const defaultProfileTemplate = "{account}-{role}"
+const defaultProfileTemplate = "{session}-{account}-{role}"
 
 func Execute() {
 	if err := newRoot().Execute(); err != nil {

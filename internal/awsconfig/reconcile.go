@@ -64,9 +64,10 @@ type Result struct {
 //   - deletes managed blocks whose sso_session names no [sso-session] block.
 //
 // Unmarked blocks are otherwise never touched, and neither are the managed
-// blocks of sessions not in want: a role whose name one of them holds is
-// skipped, as is any role whose name an earlier role (in SortProfiles order)
-// of this sync took.
+// blocks of sessions not in want. A role is skipped when its name belongs to
+// another session's managed block (of a session outside this sync, or of one
+// that still computes the name), or when an earlier role in SortProfiles order
+// took a name nobody held.
 func Reconcile(want []SessionRoles, now time.Time) (Result, error) {
 	f, err := load()
 	if err != nil {
@@ -145,8 +146,6 @@ func reconcile(f *ini.File, want []SessionRoles, now time.Time) Result {
 		}
 	}
 
-	// Settle who gets each name: the first wanted role in SortProfiles order,
-	// unless a session outside this sync already manages it.
 	var desired []Profile
 	for _, w := range want {
 		for _, p := range w.Profiles {
@@ -157,20 +156,45 @@ func reconcile(f *ini.File, want []SessionRoles, now time.Time) Result {
 		}
 	}
 	SortProfiles(desired)
+
+	// Settle who gets each name. A managed block's name is never given to
+	// another session while its session still wants it: a synced session that
+	// still computes the name keeps it, preferring the role the block already
+	// points at, and a session outside this sync keeps it regardless.
+	// SortProfiles order decides only the names no session holds.
 	final := map[string]Profile{}
+	claim := func(pick func(p Profile, e Profile, held bool) bool) {
+		for _, p := range desired {
+			if _, taken := final[p.Name]; taken {
+				continue
+			}
+			e, ok := existing[p.Name]
+			if pick(p, e, ok && e.Managed) {
+				final[p.Name] = p
+			}
+		}
+	}
+	claim(func(p, e Profile, held bool) bool {
+		return held && e.SSOSession == p.SSOSession && e.AccountID == p.AccountID && e.RoleName == p.RoleName
+	})
+	claim(func(p, e Profile, held bool) bool { return held && e.SSOSession == p.SSOSession })
+	// A name a synced session's block holds but that session no longer computes
+	// is free: the block is renamed or deleted.
+	claim(func(p, e Profile, held bool) bool { return !held || syncing[e.SSOSession] })
+
 	var res Result
 	var written []Profile
 	for _, p := range desired {
-		if owner, ok := final[p.Name]; ok {
-			res.Skipped = append(res.Skipped, Skip{Wanted: p, Owner: owner})
+		owner, ok := final[p.Name]
+		if ok && owner == p {
+			written = append(written, p)
 			continue
 		}
-		if e, ok := existing[p.Name]; ok && e.Managed && !syncing[e.SSOSession] {
-			res.Skipped = append(res.Skipped, Skip{Wanted: p, Owner: e})
-			continue
+		if !ok {
+			// Held by a managed block of a session outside this sync.
+			owner = existing[p.Name]
 		}
-		final[p.Name] = p
-		written = append(written, p)
+		res.Skipped = append(res.Skipped, Skip{Wanted: p, Owner: owner})
 	}
 
 	// The synced sessions' managed blocks whose names nobody keeps: each is the

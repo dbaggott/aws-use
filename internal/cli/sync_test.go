@@ -102,12 +102,13 @@ func (s *stubSSO) grant(id, name string, roles ...string) *stubSSO {
 
 // stubAWS replaces the SSO client and token source for one test: acme gets
 // the us-east-1 stub and beta the us-west-2 one. Tokens are handed out without
-// a login, and HOME is emptied so no real token cache is read.
+// a login, and HOME is emptied so no real token cache is read. Profiles are
+// named {account}-{role}, leaving the session out, so names can collide.
 func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AWS_PROFILE", "")
-	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "")
+	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{account}-{role}")
 	tr = &tracker{inflight: map[string]int{}, maxInflight: map[string]int{}}
 	acmeAPI = &stubSSO{session: "acme", tr: tr}
 	betaAPI = &stubSSO{session: "beta", tr: tr}
@@ -350,6 +351,49 @@ func TestSyncCollisionWarnings(t *testing.T) {
 	}
 }
 
+func TestSyncDefaultTemplateNamesBySession(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, betaAPI, _ := stubAWS(t)
+	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "")
+	acmeAPI.grant("111111111111", "prod", "Admin")
+	betaAPI.grant("333333333333", "prod", "Admin")
+	stderr, err := syncAll(t)
+	if err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if strings.Contains(stderr, "skipped") {
+		t.Errorf("the default template let two sessions clash:\n%s", stderr)
+	}
+	for name, session := range map[string]string{"acme-prod-Admin": "acme", "beta-prod-Admin": "beta"} {
+		if p := mustProfile(t, name); p.SSOSession != session {
+			t.Errorf("%s = %+v", name, p)
+		}
+	}
+}
+
+func TestSyncHolderKeepsItsName(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, betaAPI, _ := stubAWS(t)
+	// beta holds prod-Admin first; then acme, which sorts first, gains a prod
+	// account with an Admin role, and a bare sync runs.
+	betaAPI.grant("333333333333", "prod", "Admin")
+	if stderr, err := syncAll(t, "beta"); err != nil {
+		t.Fatalf("sync beta: %v\n%s", err, stderr)
+	}
+	acmeAPI.grant("111111111111", "prod", "Admin")
+	stderr, err := syncAll(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := mustProfile(t, "prod-Admin"); p.SSOSession != "beta" || p.AccountID != "333333333333" {
+		t.Errorf("beta lost prod-Admin: %+v", p)
+	}
+	if !strings.Contains(stderr, "skipped acme prod (111111111111) Admin: profile prod-Admin already belongs to beta prod (333333333333) Admin") ||
+		!strings.Contains(stderr, "{session}") {
+		t.Errorf("no warning with the {session} hint:\n%s", stderr)
+	}
+}
+
 // syncedPortals syncs both sessions and resets the call counts, as the state the
 // local reads start from.
 func syncedPortals(t *testing.T) *tracker {
@@ -424,7 +468,7 @@ func TestCurrentNamesTheAccountOffline(t *testing.T) {
 
 func TestTemplateChangeWaitsForSync(t *testing.T) {
 	syncedPortals(t)
-	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{session}-{account}-{role}")
+	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{role}@{account}")
 
 	out, _, err := capture(t, func() error { return runUse(context.Background(), []string{"acme", "prod", "readonly"}) })
 	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {

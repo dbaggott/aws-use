@@ -282,7 +282,7 @@ func TestReconcileCollisions(t *testing.T) {
 		}
 	})
 
-	t.Run("two sessions in one sync", func(t *testing.T) {
+	t.Run("two sessions in one sync, neither holding the name", func(t *testing.T) {
 		writeConfig(t, twoSessions)
 		res := reconcileFile(t,
 			SessionRoles{Session: beta, Profiles: []Profile{role("prod-Admin", "222222222222", "prod", "Admin")}},
@@ -293,6 +293,45 @@ func TestReconcileCollisions(t *testing.T) {
 		}
 		if len(res.Skipped) != 1 || res.Skipped[0].Wanted.SSOSession != "beta" || res.Skipped[0].Owner.SSOSession != "acme" {
 			t.Errorf("skipped = %+v", res.Skipped)
+		}
+	})
+
+	t.Run("the session holding a name keeps it", func(t *testing.T) {
+		// beta holds prod-Admin; acme sorts first and wants it too.
+		block := managed("prod-Admin", "beta", "222222222222", "Admin", "us-west-2", "prod")
+		path := writeConfig(t, twoSessions+block)
+		res := reconcileFile(t,
+			SessionRoles{Session: acme, Profiles: []Profile{role("prod-Admin", "111111111111", "prod", "Admin")}},
+			SessionRoles{Session: beta, Profiles: []Profile{role("prod-Admin", "222222222222", "prod", "Admin")}},
+		)
+		got, _ := os.ReadFile(path)
+		if !strings.Contains(string(got), block) {
+			t.Errorf("beta's block was rewritten:\n%s", got)
+		}
+		if len(res.Skipped) != 1 || res.Skipped[0].Wanted.SSOSession != "acme" || res.Skipped[0].Owner.SSOSession != "beta" {
+			t.Errorf("skipped = %+v", res.Skipped)
+		}
+		if d := diffOf(t, res, "beta"); !d.Empty() {
+			t.Errorf("beta diff = %+v", d)
+		}
+	})
+
+	t.Run("a name its holder no longer computes is free", func(t *testing.T) {
+		// beta's account was renamed, so its block moves to production-Admin,
+		// and prod-Admin goes to acme.
+		writeConfig(t, twoSessions+managed("prod-Admin", "beta", "222222222222", "Admin", "us-west-2", "prod"))
+		res := reconcileFile(t,
+			SessionRoles{Session: acme, Profiles: []Profile{role("prod-Admin", "111111111111", "prod", "Admin")}},
+			SessionRoles{Session: beta, Profiles: []Profile{role("production-Admin", "222222222222", "production", "Admin")}},
+		)
+		if len(res.Skipped) != 0 {
+			t.Errorf("skipped = %+v", res.Skipped)
+		}
+		if p, _ := ProfileInfo("prod-Admin"); p.SSOSession != "acme" {
+			t.Errorf("prod-Admin = %+v", p)
+		}
+		if p, _ := ProfileInfo("production-Admin"); p.SSOSession != "beta" {
+			t.Errorf("production-Admin = %+v", p)
 		}
 	})
 

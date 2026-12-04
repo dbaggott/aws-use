@@ -75,7 +75,7 @@ aws-use console --print                                 # print the link instead
 
 | Environment variable | Effect |
 | :--- | :--- |
-| `AWS_USE_PROFILE_TEMPLATE` | Name for generated profiles. Default `{account}-{role}`; tokens `{session}`, `{account}`, `{role}`. Takes effect at the next `aws-use sync`, which renames the profiles. |
+| `AWS_USE_PROFILE_TEMPLATE` | Name for generated profiles. Default `{session}-{account}-{role}`; tokens `{session}`, `{account}`, `{role}`. Takes effect at the next `aws-use sync`, which renames the profiles. A template without `{session}` can give two sessions' roles the same name: the session already holding a name keeps it, and `sync` warns about the role it skips. Profiles earlier versions wrote under the old default, `{account}-{role}`, are left as they are for you to delete. |
 | `AWS_USE_DEVICE_AUTH` | Log in with a device code instead of a local browser, for headless or remote shells. |
 
 <details>

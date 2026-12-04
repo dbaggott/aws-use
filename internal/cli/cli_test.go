@@ -75,12 +75,12 @@ func TestProfileName(t *testing.T) {
 	s := awsconfig.SSOSession{Name: "dnbg"}
 	ar := sso.AccountRole{AccountName: "dnbg-management", RoleName: "AdministratorAccess"}
 
-	if got := profileName(s, ar); got != "dnbg-management-AdministratorAccess" {
+	if got := profileName(s, ar); got != "dnbg-dnbg-management-AdministratorAccess" {
 		t.Errorf("default template: got %q", got)
 	}
 
-	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{session}-{account}-{role}")
-	if got := profileName(s, ar); got != "dnbg-dnbg-management-AdministratorAccess" {
+	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{account}-{role}")
+	if got := profileName(s, ar); got != "dnbg-management-AdministratorAccess" {
 		t.Errorf("custom template: got %q", got)
 	}
 }
