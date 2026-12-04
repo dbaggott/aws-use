@@ -68,7 +68,8 @@ func runPicker(title string, labels []string, fields [][]string, query string) (
 		return 0, fmt.Errorf("picker: %w", err)
 	}
 	p := final.(picker)
-	if p.aborted {
+	if p.aborted || !p.done {
+		// !done: bubbletea quit without a key, on SIGINT or SIGTERM.
 		return 0, huh.ErrUserAborted
 	}
 	return p.chosen, nil
@@ -133,6 +134,8 @@ func (p picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Leave room for the title, the search box and the key hint.
 		p.rows = max(1, min(pickerRows, msg.Height-3))
+		// A taller window can show rows above the old offset.
+		p.offset = max(0, min(p.offset, len(p.matches)-p.rows))
 		p.scroll()
 		return p, nil
 	case tea.KeyMsg:

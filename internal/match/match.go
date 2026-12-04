@@ -155,7 +155,8 @@ func matchWord(word, field string) kind {
 
 // wordBoundaries splits a field into words: runs of letters or digits, broken at
 // any other character, at a lower-to-upper case change (camelCase) and between
-// letters and digits. starts[i] reports whether rune i begins a word; words[i]
+// letters and digits, and where an acronym gives way to a word (AWS|Power in
+// AWSPowerUserAccess). starts[i] reports whether rune i begins a word; words[i]
 // numbers the word rune i belongs to, or -1 for a separator.
 func wordBoundaries(f []rune) (starts []bool, words []int) {
 	starts = make([]bool, len(f))
@@ -168,6 +169,7 @@ func wordBoundaries(f []rune) (starts []bool, words []int) {
 		}
 		if i == 0 || !isAlnum(f[i-1]) ||
 			unicode.IsLower(f[i-1]) && unicode.IsUpper(r) ||
+			unicode.IsUpper(f[i-1]) && unicode.IsUpper(r) && i+1 < len(f) && unicode.IsLower(f[i+1]) ||
 			unicode.IsDigit(f[i-1]) != unicode.IsDigit(r) {
 			starts[i] = true
 			n++

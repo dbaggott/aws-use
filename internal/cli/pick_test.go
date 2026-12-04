@@ -158,3 +158,28 @@ func TestPickerIgnoresUnknownSize(t *testing.T) {
 		t.Errorf("a 0x0 terminal set rows to %d, want the default %d", p.rows, pickerRows)
 	}
 }
+
+func TestPickerGrowsBackAfterResize(t *testing.T) {
+	p := newTestPicker("")
+	m, _ := p.Update(tea.WindowSizeMsg{Width: 80, Height: 5}) // two rows of list
+	p, _ = press(m.(picker), up)                              // the last role: offset moves down
+	m, _ = p.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	p = m.(picker)
+	if p.offset != 0 {
+		t.Errorf("after growing the window offset = %d, want 0 so every match shows", p.offset)
+	}
+	if !strings.Contains(p.View(), "acme-production AdministratorAccess") {
+		t.Errorf("first match hidden after growing the window:\n%s", p.View())
+	}
+}
+
+func TestPickerQuitWithoutKeyIsNotAChoice(t *testing.T) {
+	// bubbletea answers SIGINT/SIGTERM with a QuitMsg the model never sees as a
+	// key; the model is left neither done nor aborted, which runPicker reads as
+	// a cancel.
+	p := newTestPicker("prod")
+	m, _ := p.Update(tea.QuitMsg{})
+	if p = m.(picker); p.done {
+		t.Errorf("a QuitMsg marked the picker done (chosen=%d)", p.chosen)
+	}
+}

@@ -28,6 +28,13 @@ func TestMatchWord(t *testing.T) {
 		// there.
 		{"ad", "acme-admin", wordStart},
 		{"aad", "acme-admin", abbreviation},
+		// Identity Center's AWS-managed permission sets lead with an acronym.
+		{"aws", "AWSPowerUserAccess", prefix},
+		{"power", "AWSPowerUserAccess", wordStart},
+		{"admin", "AWSAdministratorAccess", wordStart},
+		{"pua", "AWSPowerUserAccess", abbreviation},
+		{"roa", "AWSReadOnlyAccess", abbreviation},
+		{"ec2", "EC2FullAccess", prefix},
 		// Scattered through the middle of words: too weak to count.
 		{"rdn", "ReadOnlyAccess", noMatch},
 		{"oc", "production", noMatch},
