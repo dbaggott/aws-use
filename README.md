@@ -45,13 +45,15 @@ Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet
 `install.sh` verifies the release checksum and installs to `~/.local/bin`; pipe to `sudo sh` for `/usr/local/bin`. Set `AWS_USE_VERSION` to pin a release, or `PREFIX` to install to `$PREFIX/bin`, on the `sh` side of the pipe:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.5 sh
+curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.6 sh
 ```
 
-Each release archive carries a build provenance attestation. To check one came from this repo's release workflow:
+Release archives from `v0.1.6` on carry a build provenance attestation. When `gh` is installed and logged in, `install.sh` verifies it and stops if it fails, so it cannot install an earlier release; otherwise it says provenance was not verified and installs anyway. Under `sudo sh`, `gh` runs as root, which usually has no login, so a `sudo` install is not verified. To check an archive by hand:
 
 ```sh
-gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use
+gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use \
+  --signer-workflow dbaggott/aws-use/.github/workflows/release.yml \
+  --source-ref refs/heads/main
 ```
 
 Only Homebrew installs shell completions. To install by hand, download `aws-use_<os>_<arch>.tar.gz` from the [releases page](https://github.com/dbaggott/aws-use/releases) and put `aws-use` on your `PATH`.

@@ -1,11 +1,12 @@
 #!/bin/sh
 # Installs the aws-use release binary for this OS/architecture, verified
-# against the release's checksums.txt.
+# against the release's checksums.txt and, when gh is installed and logged in,
+# against the release's build provenance attestation.
 #
 #   curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
 #
 # Environment:
-#   AWS_USE_VERSION  release tag to install, e.g. v0.1.5 (default: latest)
+#   AWS_USE_VERSION  release tag to install, e.g. v0.1.6 (default: latest)
 #   PREFIX           installs to $PREFIX/bin (default: ~/.local, or /usr/local under sudo)
 #
 # POSIX sh: Ubuntu runs this under dash.
@@ -26,6 +27,51 @@ sha256() {
 	else
 		die "need sha256sum or shasum to verify the download"
 	fi
+}
+
+# Checks $1, the downloaded asset, against the build provenance attestation
+# the release workflow made for it. A failed check ends the install. Without a
+# usable gh it warns and goes on, since checksums.txt still guards against a
+# corrupt download.
+verify_provenance() {
+	if ! command -v gh >/dev/null 2>&1; then
+		provenance_unverified "gh is not installed"
+		return
+	fi
+	# Older gh lacks `attestation` or --source-ref and exits 1 on them, the
+	# same code as a failed verification, so probe for the flag first.
+	help=$(gh attestation verify --help 2>/dev/null) || help=
+	case "$help" in
+	*--source-ref*) ;;
+	*)
+		gh_version=$(gh --version 2>/dev/null | head -n 1) || gh_version=
+		provenance_unverified "${gh_version:-this gh} is too old to verify with --source-ref"
+		return
+		;;
+	esac
+
+	status=0
+	gh attestation verify "$1" --repo "$repo" \
+		--signer-workflow "$repo/.github/workflows/release.yml" \
+		--source-ref refs/heads/main >"$tmp/provenance.log" 2>&1 || status=$?
+	case "$status" in
+	0) echo "Verified build provenance for $asset ($tag)." ;;
+	4) provenance_unverified "gh is not logged in" ;;
+	*)
+		cat "$tmp/provenance.log" >&2
+		die "provenance verification failed for $asset ($tag); gh's output is above"
+		;;
+	esac
+}
+
+provenance_unverified() {
+	cat >&2 <<EOF
+Provenance not verified: $1. To check it by hand, download
+$base/$asset and run:
+  gh attestation verify $asset --repo $repo \\
+    --signer-workflow $repo/.github/workflows/release.yml \\
+    --source-ref refs/heads/main
+EOF
 }
 
 # Everything runs from main, called on the last line, so a download cut off
@@ -80,6 +126,7 @@ main() {
 	[ -n "$want" ] || die "$asset is not listed in checksums.txt"
 	got=$(sha256 "$tmp/$asset")
 	[ "$got" = "$want" ] || die "checksum mismatch for $asset (expected $want, got $got)"
+	verify_provenance "$tmp/$asset"
 
 	tar -xzf "$tmp/$asset" -C "$tmp" aws-use
 	mkdir -p "$bindir"
