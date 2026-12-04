@@ -9,8 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/match"
-	"github.com/dbaggott/aws-use/internal/sso"
 )
 
 // pickOne asks the user to choose one of options, filtering as they type.
@@ -28,34 +28,16 @@ func pickOne(title string, options []string) (string, error) {
 
 // pickRole asks the user to choose one of roles, with query already typed into
 // the search box. roles is in the order to show before anything is typed.
-func pickRole(roles []sso.AccountRole, query string) (sso.AccountRole, error) {
+func pickRole(roles []awsconfig.Profile, query string) (awsconfig.Profile, error) {
 	labels := make([]string, len(roles))
 	for i, r := range roles {
 		labels[i] = fmt.Sprintf("%-24s  %-12s  %s", r.AccountName, r.AccountID, r.RoleName)
 	}
 	i, err := runPicker("account / role", labels, roleFields(roles), query)
 	if err != nil {
-		return sso.AccountRole{}, err
+		return awsconfig.Profile{}, err
 	}
 	return roles[i], nil
-}
-
-// pickMulti shows a multi-select over options and returns the chosen ones. It
-// stays on huh: space toggles a choice there, which a search box would take as
-// typing, and the list (sessions not logged in) is short enough not to need
-// filtering.
-func pickMulti(title string, options []string) ([]string, error) {
-	var chosen []string
-	opts := make([]huh.Option[string], len(options))
-	for i, o := range options {
-		opts[i] = huh.NewOption(o, o)
-	}
-	err := huh.NewForm(
-		huh.NewGroup(
-			huh.NewMultiSelect[string]().Title(title).Options(opts...).Value(&chosen),
-		),
-	).WithOutput(os.Stderr).Run()
-	return chosen, err
 }
 
 // runPicker shows the filter-as-you-type picker and returns the index of the

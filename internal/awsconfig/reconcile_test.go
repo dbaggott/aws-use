@@ -1,0 +1,328 @@
+package awsconfig
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/ini.v1"
+)
+
+const twoSessions = `[sso-session acme]
+sso_start_url = https://acme.awsapps.com/start
+sso_region = us-east-1
+
+[sso-session beta]
+sso_start_url = https://beta.awsapps.com/start
+sso_region = us-west-2
+`
+
+var syncTime = time.Date(2026, 12, 4, 17, 30, 0, 0, time.FixedZone("EST", -5*3600))
+
+var acme = SSOSession{Name: "acme", Region: "us-east-1"}
+var beta = SSOSession{Name: "beta", Region: "us-west-2"}
+
+func role(name, accountID, accountName, roleName string) Profile {
+	return Profile{Name: name, AccountID: accountID, AccountName: accountName, RoleName: roleName}
+}
+
+// managed renders a managed block the way Reconcile writes one.
+func managed(name, session, accountID, roleName, region, accountName string) string {
+	return "\n[profile " + name + "]\n" +
+		"sso_session = " + session + "\n" +
+		"sso_account_id = " + accountID + "\n" +
+		"sso_role_name = " + roleName + "\n" +
+		"region = " + region + "\n" +
+		"aws_use_managed = true\n" +
+		"aws_use_account_name = " + accountName + "\n"
+}
+
+func reconcileFile(t *testing.T, want ...SessionRoles) Result {
+	t.Helper()
+	res, err := Reconcile(want, syncTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func loadFile(t *testing.T, path string) *ini.File {
+	t.Helper()
+	f, err := ini.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func profileNames(t *testing.T, path string) []string {
+	t.Helper()
+	var out []string
+	for _, p := range profiles(loadFile(t, path)) {
+		out = append(out, p.Name)
+	}
+	return out
+}
+
+func diffOf(t *testing.T, res Result, session string) Diff {
+	t.Helper()
+	for _, d := range res.Diffs {
+		if d.Session == session {
+			return d
+		}
+	}
+	t.Fatalf("no diff for %s in %+v", session, res.Diffs)
+	return Diff{}
+}
+
+func TestReconcileWritesCatalog(t *testing.T) {
+	path := writeConfig(t, twoSessions)
+	res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+		role("prod-Admin", "111111111111", "prod", "Admin"),
+		role("prod-ReadOnly", "111111111111", "prod", "ReadOnly"),
+		role("dev-Admin", "222222222222", "dev", "Admin"),
+	}})
+
+	f := loadFile(t, path)
+	for _, name := range []string{"prod-Admin", "prod-ReadOnly", "dev-Admin"} {
+		sec, err := f.GetSection("profile " + name)
+		if err != nil {
+			t.Fatalf("%s not written", name)
+		}
+		want := []string{"sso_session", "sso_account_id", "sso_role_name", "region", "aws_use_managed", "aws_use_account_name"}
+		if got := sec.KeyStrings(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s keys = %v, want %v", name, got, want)
+		}
+		if sec.Key("sso_session").String() != "acme" || sec.Key("region").String() != "us-east-1" ||
+			sec.Key("aws_use_managed").String() != "true" {
+			t.Errorf("%s written wrong: %v", name, sec.KeysHash())
+		}
+	}
+	if got := f.Section("profile dev-Admin").Key("aws_use_account_name").String(); got != "dev" {
+		t.Errorf("account name = %q", got)
+	}
+
+	stamp := f.Section("sso-session acme").Key("aws_use_synced").String()
+	if stamp != "2026-12-04T22:30:00Z" {
+		t.Errorf("aws_use_synced = %q, want the sync time in RFC3339 UTC", stamp)
+	}
+	if f.Section("sso-session beta").HasKey("aws_use_synced") {
+		t.Error("a session outside the sync was stamped")
+	}
+
+	d := diffOf(t, res, "acme")
+	if !reflect.DeepEqual(d.Added, []string{"dev-Admin", "prod-Admin", "prod-ReadOnly"}) || len(d.Removed)+len(d.Renamed)+len(d.Updated) != 0 {
+		t.Errorf("diff = %+v", d)
+	}
+}
+
+func TestReconcileSecondSyncChangesOnlyTheStamp(t *testing.T) {
+	path := writeConfig(t, twoSessions)
+	want := SessionRoles{Session: acme, Profiles: []Profile{role("prod-Admin", "111111111111", "prod", "Admin")}}
+	reconcileFile(t, want)
+	first, _ := os.ReadFile(path)
+
+	res, err := Reconcile([]SessionRoles{want}, syncTime.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := diffOf(t, res, "acme"); !d.Empty() {
+		t.Errorf("identical sync reported changes: %+v", d)
+	}
+	second, _ := os.ReadFile(path)
+	a, b := strings.Split(string(first), "\n"), strings.Split(string(second), "\n")
+	if len(a) != len(b) {
+		t.Fatalf("line count changed:\n%s\n---\n%s", first, second)
+	}
+	for i := range a {
+		if a[i] != b[i] && !strings.HasPrefix(a[i], "aws_use_synced") {
+			t.Errorf("line %d changed: %q -> %q", i, a[i], b[i])
+		}
+	}
+	if string(first) == string(second) {
+		t.Error("aws_use_synced was not restamped")
+	}
+}
+
+func TestReconcileR2(t *testing.T) {
+	t.Run("adds a missing block", func(t *testing.T) {
+		path := writeConfig(t, twoSessions+managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "prod"))
+		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+			role("dev-Admin", "222222222222", "dev", "Admin"),
+		}})
+		if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Added, []string{"dev-Admin"}) || len(d.Updated) != 0 {
+			t.Errorf("diff = %+v", d)
+		}
+		if got := profileNames(t, path); !reflect.DeepEqual(got, []string{"prod-Admin", "dev-Admin"}) {
+			t.Errorf("profiles = %v", got)
+		}
+	})
+
+	t.Run("an account rename renames the block", func(t *testing.T) {
+		path := writeConfig(t, twoSessions+managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "prod"))
+		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("production-Admin", "111111111111", "production", "Admin"),
+		}})
+		d := diffOf(t, res, "acme")
+		if !reflect.DeepEqual(d.Renamed, []Rename{{From: "prod-Admin", To: "production-Admin"}}) || len(d.Added)+len(d.Removed) != 0 {
+			t.Errorf("diff = %+v", d)
+		}
+		if got := profileNames(t, path); !reflect.DeepEqual(got, []string{"production-Admin"}) {
+			t.Errorf("profiles = %v", got)
+		}
+		p, _ := ProfileInfo("production-Admin")
+		if p.AccountName != "production" {
+			t.Errorf("renamed block's account name = %q", p.AccountName)
+		}
+	})
+
+	t.Run("a template change renames the block", func(t *testing.T) {
+		path := writeConfig(t, twoSessions+managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "prod"))
+		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("acme-prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Renamed, []Rename{{From: "prod-Admin", To: "acme-prod-Admin"}}) {
+			t.Errorf("diff = %+v", d)
+		}
+		if got := profileNames(t, path); !reflect.DeepEqual(got, []string{"acme-prod-Admin"}) {
+			t.Errorf("profiles = %v", got)
+		}
+	})
+
+	t.Run("a changed key is updated", func(t *testing.T) {
+		writeConfig(t, twoSessions+managed("prod-Admin", "acme", "111111111111", "Admin", "eu-west-1", "prod"))
+		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Updated, []string{"prod-Admin"}) || len(d.Added)+len(d.Removed)+len(d.Renamed) != 0 {
+			t.Errorf("diff = %+v", d)
+		}
+		if p, _ := ProfileInfo("prod-Admin"); p.Region != "us-east-1" {
+			t.Errorf("region = %q", p.Region)
+		}
+	})
+
+	t.Run("a role no longer granted is deleted", func(t *testing.T) {
+		path := writeConfig(t, twoSessions+
+			managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "prod")+
+			managed("dev-Admin", "acme", "222222222222", "Admin", "us-east-1", "dev"))
+		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Removed, []string{"dev-Admin"}) {
+			t.Errorf("diff = %+v", d)
+		}
+		if got := profileNames(t, path); !reflect.DeepEqual(got, []string{"prod-Admin"}) {
+			t.Errorf("profiles = %v", got)
+		}
+	})
+
+	t.Run("a block of a deleted session is deleted", func(t *testing.T) {
+		path := writeConfig(t, twoSessions+managed("old-Admin", "gone", "333333333333", "Admin", "us-east-1", "old"))
+		res := reconcileFile(t, SessionRoles{Session: acme})
+		if d := diffOf(t, res, "gone"); !reflect.DeepEqual(d.Removed, []string{"old-Admin"}) {
+			t.Errorf("diff = %+v", d)
+		}
+		if got := profileNames(t, path); len(got) != 0 {
+			t.Errorf("profiles = %v", got)
+		}
+	})
+
+	t.Run("an unmarked block with another name is untouched", func(t *testing.T) {
+		hand := "\n[profile mine]\nsso_session = acme\nsso_account_id = 111111111111\nsso_role_name = Admin\nregion = us-east-1\noutput = json\n"
+		path := writeConfig(t, twoSessions+hand)
+		reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		got, _ := os.ReadFile(path)
+		if !strings.Contains(string(got), hand) {
+			t.Errorf("unmarked block changed:\n%s", got)
+		}
+	})
+
+	t.Run("an unmarked block with a wanted name is taken over", func(t *testing.T) {
+		path := writeConfig(t, twoSessions+"\n[profile prod-Admin]\nsso_session = acme\nsso_account_id = 111111111111\nsso_role_name = Admin\nregion = us-west-2\noutput = json\n")
+		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Added, []string{"prod-Admin"}) {
+			t.Errorf("a takeover should count as added: %+v", d)
+		}
+		p, _ := ProfileInfo("prod-Admin")
+		if !p.Managed || p.AccountName != "prod" || p.Region != "us-east-1" {
+			t.Errorf("not taken over: %+v", p)
+		}
+		if got := loadFile(t, path).Section("profile prod-Admin").Key("output").String(); got != "json" {
+			t.Errorf("the takeover dropped the block's own keys: output = %q", got)
+		}
+	})
+}
+
+func TestReconcileCollisions(t *testing.T) {
+	t.Run("two roles of one session", func(t *testing.T) {
+		writeConfig(t, twoSessions)
+		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "999999999999", "prod", "Admin"),
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		if len(res.Skipped) != 1 {
+			t.Fatalf("skipped = %+v", res.Skipped)
+		}
+		// SortProfiles is stable, so the first of two equal roles wins.
+		if p, _ := ProfileInfo("prod-Admin"); p.AccountID != "999999999999" {
+			t.Errorf("written %s, want the first role's", p.AccountID)
+		}
+		if sk := res.Skipped[0]; sk.Wanted.AccountID != "111111111111" || sk.Owner.AccountID != "999999999999" {
+			t.Errorf("skip = %+v", sk)
+		}
+	})
+
+	t.Run("two sessions in one sync", func(t *testing.T) {
+		writeConfig(t, twoSessions)
+		res := reconcileFile(t,
+			SessionRoles{Session: beta, Profiles: []Profile{role("prod-Admin", "222222222222", "prod", "Admin")}},
+			SessionRoles{Session: acme, Profiles: []Profile{role("prod-Admin", "111111111111", "prod", "Admin")}},
+		)
+		if p, _ := ProfileInfo("prod-Admin"); p.SSOSession != "acme" {
+			t.Errorf("written for %s, want acme (first in sort order)", p.SSOSession)
+		}
+		if len(res.Skipped) != 1 || res.Skipped[0].Wanted.SSOSession != "beta" || res.Skipped[0].Owner.SSOSession != "acme" {
+			t.Errorf("skipped = %+v", res.Skipped)
+		}
+	})
+
+	t.Run("a name managed by a session outside the sync", func(t *testing.T) {
+		block := managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "prod")
+		path := writeConfig(t, twoSessions+block)
+		res := reconcileFile(t, SessionRoles{Session: beta, Profiles: []Profile{
+			role("prod-Admin", "222222222222", "prod", "Admin"),
+		}})
+		got, _ := os.ReadFile(path)
+		if !strings.Contains(string(got), block) {
+			t.Errorf("acme's block was rewritten:\n%s", got)
+		}
+		if len(res.Skipped) != 1 || res.Skipped[0].Owner.SSOSession != "acme" || res.Skipped[0].Owner.AccountID != "111111111111" {
+			t.Errorf("skipped = %+v", res.Skipped)
+		}
+		if d := diffOf(t, res, "beta"); !d.Empty() {
+			t.Errorf("beta diff = %+v", d)
+		}
+	})
+}
+
+func TestManagedProfiles(t *testing.T) {
+	writeConfig(t, twoSessions+
+		managed("b", "beta", "1", "Admin", "us-west-2", "zeta")+
+		managed("a", "acme", "2", "Admin", "us-east-1", "prod")+
+		"\n[profile hand]\nsso_session = acme\nsso_account_id = 3\nsso_role_name = Admin\n")
+	got, err := ManagedProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "b" || got[0].AccountName != "prod" || !got[0].Managed {
+		t.Errorf("ManagedProfiles = %+v", got)
+	}
+}

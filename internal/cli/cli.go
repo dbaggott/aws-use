@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 // Version is overridden at build time via -ldflags.
 var Version = "dev"
 
-// profileTemplate controls generated profile names. Tokens: {session},
+// profileTemplate controls the profile names `sync` writes. Tokens: {session},
 // {account}, {role}. Overridable with AWS_USE_PROFILE_TEMPLATE.
 const defaultProfileTemplate = "{account}-{role}"
 
@@ -47,9 +46,11 @@ a session name picks that session. The rest match account names, account IDs and
 role names, ignoring case: "prod" matches acme-production, and an abbreviation
 like "prd" works too, though an abbreviation always opens the picker to confirm.
 
-aws-use discovers everything you can assume (no pre-made profiles needed) and
-writes the ~/.aws/config profile for you. It *selects* the account/role by
-setting AWS_PROFILE to that SSO-backed profile — it does not assume the role or
+"aws-use sync" discovers everything your SSO sessions can assume and writes a
+~/.aws/config profile for each account/role, so the switch, "ls" and "current"
+read that local catalog instead of asking AWS; run "aws-use sync" again when
+your access changes. aws-use *selects* the account/role by setting AWS_PROFILE
+to its SSO-backed profile — it does not assume the role or
 fetch credentials itself; your AWS CLI, SDKs, and Terraform resolve those from
 the profile on demand (signing you in automatically when the token has expired).
 
@@ -59,6 +60,7 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 		Example: `  aws-use                 pick an account/role interactively, then switch
   aws-use prod            filter to matches of "prod"
   aws-use dnbg admin      jump to the dnbg session's admin role
+  aws-use sync            refresh the catalog of accounts/roles from AWS
   aws-use ls              list every account/role you can assume
   aws-use console         open the AWS console for the account/role you're on`,
 		Version:           Version,
@@ -93,14 +95,15 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 			Short:   "List every account/role you can assume",
 			GroupID: "core",
 			Args:    cobra.NoArgs,
-			RunE:    func(cmd *cobra.Command, args []string) error { return runLs(cmd.Context()) },
+			RunE:    func(cmd *cobra.Command, args []string) error { return runLs() },
 		},
+		newSyncCmd(),
 		&cobra.Command{
 			Use:     "current",
 			Short:   "Show the active AWS_PROFILE",
 			GroupID: "core",
 			Args:    cobra.NoArgs,
-			RunE:    func(cmd *cobra.Command, args []string) error { return runCurrent(cmd.Context()) },
+			RunE:    func(cmd *cobra.Command, args []string) error { return runCurrent() },
 		},
 		newConsoleCmd(),
 		&cobra.Command{
@@ -108,8 +111,8 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 			Short: "Authenticate an SSO session (usually automatic)",
 			Long: `Refresh the browser sign-in for an SSO session.
 
-You rarely need this: switching logs in automatically, and "ls" offers to log in
-when needed. It's mainly for pre-authenticating or scripting.`,
+You rarely need this: switching and "sync" log in automatically. It's mainly for
+pre-authenticating or scripting.`,
 			GroupID: "auth",
 			Args:    cobra.MaximumNArgs(1),
 			RunE:    func(cmd *cobra.Command, args []string) error { return runLogin(cmd.Context(), args) },
@@ -136,9 +139,9 @@ when needed. It's mainly for pre-authenticating or scripting.`,
 	return root
 }
 
-// runUse resolves a session, ensures a token, discovers account/roles, narrows
-// by the query, ensures a profile, and prints `export AWS_PROFILE=...` to stdout
-// (everything else goes to stderr so the shell hook can eval stdout cleanly).
+// runUse resolves a session and an account/role from the catalog, ensures a
+// token, and prints `export AWS_PROFILE=...` to stdout (everything else goes to
+// stderr so the shell hook can eval stdout cleanly).
 func runUse(ctx context.Context, query []string) error {
 	sessions, err := awsconfig.SSOSessions()
 	if err != nil {
@@ -148,82 +151,94 @@ func runUse(ctx context.Context, query []string) error {
 		return fmt.Errorf("no [sso-session] blocks in %s — run `aws configure sso` first", awsconfig.Path())
 	}
 
-	session, ar, err := resolveRole(ctx, sessions, query)
+	session, p, err := resolveRole(sessions, query)
 	if err != nil {
 		return err
 	}
 
-	name := profileName(session, ar)
-	if err := awsconfig.EnsureProfile(awsconfig.Profile{
-		Name:       name,
-		SSOSession: session.Name,
-		AccountID:  ar.AccountID,
-		RoleName:   ar.RoleName,
-		Region:     session.Region,
-	}); err != nil {
+	// The catalog needs no token, but the AWS CLI and SDKs only refresh one
+	// silently, so log in here rather than leave the next `aws` command to fail.
+	if _, err := acquireToken(ctx, session.Name, session.StartURL, session.Region); err != nil {
 		return err
 	}
 
 	fmt.Fprint(os.Stderr, rowHeader())
-	fmt.Fprint(os.Stderr, rowLine(true, session.Name, ar.AccountName, ar.AccountID, ar.RoleName))
+	fmt.Fprint(os.Stderr, rowLine(true, session.Name, p.AccountName, p.AccountID, p.RoleName))
 
 	// The shell hook captures stdout via command substitution, so a piped stdout
 	// means we're running under the hook: print only the export line for it to
 	// eval. A terminal stdout means we were run directly — the export would have
 	// no effect on the shell, so suppress that noise and guide the user to the
-	// hook (which self-suppresses this branch once set up). The profile is
-	// already written either way, so offer the manual export as a fallback.
+	// hook (which self-suppresses this branch once set up). The profile exists
+	// either way, so offer the manual export as a fallback.
 	if isatty.IsTerminal(os.Stdout.Fd()) {
 		fmt.Fprintln(os.Stderr, "aws-use: shell not switched — set up the shell hook once to enable switching:")
 		fmt.Fprintln(os.Stderr, `  add to ~/.zshrc or ~/.bashrc:  eval "$(aws-use shellenv)"`)
 		fmt.Fprintln(os.Stderr, "  then re-run: aws-use")
-		fmt.Fprintf(os.Stderr, "  (or set it now: export AWS_PROFILE=%s)\n", name)
+		fmt.Fprintf(os.Stderr, "  (or set it now: export AWS_PROFILE=%s)\n", p.Name)
 		return nil
 	}
-	fmt.Printf("export AWS_PROFILE=%s\n", name)
+	fmt.Printf("export AWS_PROFILE=%s\n", p.Name)
 	return nil
 }
 
-// resolveRole picks the single (session, account/role) a command targets: it
-// resolves the session, ensures a token, discovers everything that token can
-// assume, ranks it by the remaining query words, and prompts unless they name
-// one role outright. Shared by the switch and by `console`, so both match, rank
-// and prompt identically.
-func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, sso.AccountRole, error) {
+// acquireToken is sso.AcquireToken, swapped out by tests.
+var acquireToken = sso.AcquireToken
+
+// resolveRole picks the single (session, catalog profile) a command targets: it
+// resolves the session, reads the session's account/roles from the catalog,
+// ranks them by the remaining query words, and prompts unless they name one role
+// outright. Shared by the switch and by `console`, so both match, rank and
+// prompt identically.
+func resolveRole(sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
 	session, terms, err := resolveSession(sessions, query)
 	if err != nil {
-		return session, sso.AccountRole{}, err
+		return session, awsconfig.Profile{}, err
+	}
+	if session.Synced == "" {
+		return session, awsconfig.Profile{}, notSynced(session)
 	}
 
-	token, err := sso.AcquireToken(ctx, session.Name, session.StartURL, session.Region)
+	roles, err := catalog(session.Name)
 	if err != nil {
-		return session, sso.AccountRole{}, err
+		return session, awsconfig.Profile{}, err
 	}
-
-	var roles []sso.AccountRole
-	if err := spin("discovering accounts in "+session.Name, func() error {
-		var e error
-		roles, e = sso.Discover(ctx, session.Name, session.Region, token)
-		return e
-	}); err != nil {
-		return session, sso.AccountRole{}, err
-	}
-	sortRoles(roles)
-	currentFirst(roles, session)
+	currentFirst(roles)
 	search := strings.Join(terms, " ")
 	results := match.Rank(roleFields(roles), search)
 	if len(results) == 0 {
-		return session, sso.AccountRole{}, fmt.Errorf("no account/role in %s matches %q", session.Name, search)
+		return session, awsconfig.Profile{}, fmt.Errorf("no account/role in %s matches %q", session.Name, search)
 	}
 	if i, ok := match.Unambiguous(results); ok {
 		return session, roles[i], nil
 	}
-	ar, err := pickRole(roles, search)
-	return session, ar, err
+	p, err := pickRole(roles, search)
+	return session, p, err
+}
+
+// notSynced is the error for a session `aws-use sync` has never synced, whose
+// catalog is therefore unknown rather than empty.
+func notSynced(s awsconfig.SSOSession) error {
+	return fmt.Errorf("session %s has not been synced — run `aws-use sync %s`", s.Name, s.Name)
+}
+
+// catalog returns a session's catalog profiles, in awsconfig.SortProfiles order.
+func catalog(session string) ([]awsconfig.Profile, error) {
+	all, err := awsconfig.ManagedProfiles()
+	if err != nil {
+		return nil, err
+	}
+	var out []awsconfig.Profile
+	for _, p := range all {
+		if p.SSOSession == session {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // roleFields is what a query is matched against for each role.
-func roleFields(roles []sso.AccountRole) [][]string {
+func roleFields(roles []awsconfig.Profile) [][]string {
 	fields := make([][]string, len(roles))
 	for i, r := range roles {
 		fields[i] = []string{r.AccountName, r.AccountID, r.RoleName}
@@ -231,15 +246,15 @@ func roleFields(roles []sso.AccountRole) [][]string {
 	return fields
 }
 
-// currentFirst moves the role whose profile is the active AWS_PROFILE to the
-// front, keeping the rest in order.
-func currentFirst(roles []sso.AccountRole, session awsconfig.SSOSession) {
+// currentFirst moves the profile that is the active AWS_PROFILE to the front,
+// keeping the rest in order.
+func currentFirst(roles []awsconfig.Profile) {
 	active := os.Getenv("AWS_PROFILE")
 	if active == "" {
 		return
 	}
 	for i, r := range roles {
-		if profileName(session, r) == active {
+		if r.Name == active {
 			copy(roles[1:i+1], roles[:i])
 			roles[0] = r
 			return
@@ -247,88 +262,44 @@ func currentFirst(roles []sso.AccountRole, session awsconfig.SSOSession) {
 	}
 }
 
-func runLs(ctx context.Context) error {
+// runLs lists the catalog of every synced session. A session never synced is
+// named on stderr and left out, and makes `ls` exit non-zero.
+func runLs() error {
 	sessions, err := awsconfig.SSOSessions()
 	if err != nil {
 		return err
 	}
-
-	// Partition by whether we already have a usable token.
-	var ready, missing []awsconfig.SSOSession
+	synced := map[string]bool{}
+	var unsynced []string
 	for _, s := range sessions {
-		if _, ok := sso.ValidToken(s.Name); ok {
-			ready = append(ready, s)
-		} else {
-			missing = append(missing, s)
-		}
-	}
-
-	// Offer to log in to the sessions we can't list yet — but only in a fully
-	// interactive terminal (both stdin and stdout are TTYs). That way a piped or
-	// redirected `ls` in either direction (`ls | grep`, `ls > file`, scripted)
-	// never blocks on or is surprised by a prompt.
-	if len(missing) > 0 && isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd()) {
-		names := make([]string, len(missing))
-		for i, s := range missing {
-			names[i] = s.Name
-		}
-		chosen, err := pickMulti("Log in to these sessions? (space to select, enter to confirm)", names)
-		if err != nil {
-			return err
-		}
-		want := make(map[string]bool, len(chosen))
-		for _, n := range chosen {
-			want[n] = true
-		}
-		var still []awsconfig.SSOSession
-		for _, s := range missing {
-			if !want[s.Name] {
-				still = append(still, s)
-				continue
-			}
-			fmt.Fprintf(os.Stderr, "authenticating %s…\n", s.Name)
-			if _, err := sso.AcquireToken(ctx, s.Name, s.StartURL, s.Region); err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", s.Name, err)
-				continue
-			}
-			ready = append(ready, s)
-		}
-		missing = still
-	}
-
-	// Note any sessions still not logged in (non-interactive, or declined).
-	for _, s := range missing {
-		fmt.Fprintf(os.Stderr, "%s: not logged in (run `aws-use login %s`)\n", s.Name, s.Name)
-	}
-
-	var rows []sso.AccountRole
-	for _, s := range ready {
-		token, ok := sso.ValidToken(s.Name)
-		if !ok {
+		if s.Synced == "" {
+			unsynced = append(unsynced, s.Name)
+			fmt.Fprintf(os.Stderr, "%s: not synced (run `aws-use sync %s`)\n", s.Name, s.Name)
 			continue
 		}
-		var ars []sso.AccountRole
-		if err := spin("discovering "+s.Name, func() error {
-			var e error
-			ars, e = sso.Discover(ctx, s.Name, s.Region, token)
-			return e
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", s.Name, err)
-			continue
-		}
-		rows = append(rows, ars...)
+		synced[s.Name] = true
 	}
-	sortRoles(rows)
 
-	// Mark the row matching the active AWS_PROFILE (leading "*") and annotate it
-	// with its session's token expiry.
+	all, err := awsconfig.ManagedProfiles()
+	if err != nil {
+		return err
+	}
+	var rows []awsconfig.Profile
+	for _, p := range all {
+		if synced[p.SSOSession] {
+			rows = append(rows, p)
+		}
+	}
+
 	active := os.Getenv("AWS_PROFILE")
 	if len(rows) > 0 {
 		fmt.Print(rowHeader())
 	}
 	for _, r := range rows {
-		isActive := active != "" && profileName(awsconfig.SSOSession{Name: r.Session}, r) == active
-		fmt.Print(rowLine(isActive, r.Session, r.AccountName, r.AccountID, r.RoleName))
+		fmt.Print(rowLine(active != "" && r.Name == active, r.SSOSession, r.AccountName, r.AccountID, r.RoleName))
+	}
+	if len(unsynced) > 0 {
+		return fmt.Errorf("left out sessions never synced: %s", strings.Join(unsynced, ", "))
 	}
 	return nil
 }
@@ -352,7 +323,7 @@ func runLogin(ctx context.Context, args []string) error {
 	return nil
 }
 
-func runCurrent(ctx context.Context) error {
+func runCurrent() error {
 	profile := os.Getenv("AWS_PROFILE")
 	if profile == "" {
 		fmt.Fprintln(os.Stderr, "AWS_PROFILE is not set")
@@ -363,20 +334,8 @@ func runCurrent(ctx context.Context) error {
 		fmt.Println(profile) // not an SSO profile we can describe
 		return nil
 	}
-
-	// The account name only comes from a live ListAccounts call. Best-effort:
-	// skip the network when the token isn't valid, so `current` still works
-	// offline and reports expiry (the account column shows just the id then).
-	account := ""
-	if token, valid := sso.ValidToken(info.SSOSession); valid {
-		_ = spin("checking "+info.SSOSession, func() error {
-			name, err := sso.AccountName(ctx, info.Region, token, info.AccountID)
-			account = name
-			return err
-		})
-	}
 	fmt.Print(rowHeader())
-	fmt.Print(rowLine(true, info.SSOSession, account, info.AccountID, info.RoleName))
+	fmt.Print(rowLine(true, info.SSOSession, info.AccountName, info.AccountID, info.RoleName))
 	return nil
 }
 
@@ -414,7 +373,7 @@ func rowHeader() string {
 }
 
 // accountCell combines the account name and id into one column — "name (id)", or
-// just "id" when the name isn't known (e.g. offline `current`).
+// just "id" when the name isn't known (a profile aws-use doesn't manage).
 func accountCell(name, id string) string {
 	if name == "" {
 		return id
@@ -442,20 +401,6 @@ func rowLine(active bool, session, accountName, accountID, role string) string {
 		marker, note = "*", expiryNote(session)
 	}
 	return fmt.Sprintf(rowFormat, marker, session, accountCell(accountName, accountID), role, note)
-}
-
-// sortRoles orders account/roles by session, then account name, then role — the
-// order used by `ls`, the interactive picker, and the switch flow.
-func sortRoles(rs []sso.AccountRole) {
-	sort.Slice(rs, func(i, j int) bool {
-		if rs[i].Session != rs[j].Session {
-			return rs[i].Session < rs[j].Session
-		}
-		if rs[i].AccountName != rs[j].AccountName {
-			return rs[i].AccountName < rs[j].AccountName
-		}
-		return rs[i].RoleName < rs[j].RoleName
-	})
 }
 
 // humanDuration renders a positive duration as e.g. "3h42m" or "42m" (or "<1m"),

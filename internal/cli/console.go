@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -9,7 +8,6 @@ import (
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/browser"
 	"github.com/dbaggott/aws-use/internal/console"
-	"github.com/dbaggott/aws-use/internal/sso"
 	"github.com/spf13/cobra"
 )
 
@@ -35,8 +33,8 @@ session. Filter words select a different account/role exactly as switching does
 (session names, then account names, IDs and roles), and never change your shell.
 
 Not every role can necessarily be used in the console, and Identity Center does
-not publish which ones can: the account/role list aws-use discovers carries no
-console-access flag. So a role that can't be used there fails at the portal
+not publish which ones can: the account/role list "aws-use sync" discovers
+carries no console-access flag. So a role that can't be used there fails at the portal
 after you land, not here. The link is always printed before the browser opens,
 so you can see precisely what was attempted.`,
 		Example: `  aws-use console               open the console for the account/role you're on
@@ -48,7 +46,7 @@ so you can see precisely what was attempted.`,
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeFilter,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runConsole(cmd.Context(), args, opts)
+			return runConsole(args, opts)
 		},
 	}
 	f := cmd.Flags()
@@ -64,7 +62,7 @@ so you can see precisely what was attempted.`,
 // link that signs in to the AWS console as it. It never touches AWS_PROFILE —
 // opening the console for one account while your shell points at another is a
 // normal thing to want.
-func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
+func runConsole(query []string, opts consoleOpts) error {
 	sessions, err := awsconfig.SSOSessions()
 	if err != nil {
 		return err
@@ -73,7 +71,7 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 		return fmt.Errorf("no [sso-session] blocks in %s — run `aws configure sso` first", awsconfig.Path())
 	}
 
-	session, ar, err := consoleTarget(ctx, sessions, query)
+	session, ar, err := consoleTarget(sessions, query)
 	if err != nil {
 		return err
 	}
@@ -108,10 +106,10 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 }
 
 // consoleTarget picks the account/role to open. With no filter words it uses the
-// active AWS_PROFILE, which needs no token and no network; anything else (no
-// profile set, a non-SSO profile, filter words given) falls through to the same
-// discover-and-pick flow the switch uses.
-func consoleTarget(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, sso.AccountRole, error) {
+// active AWS_PROFILE; anything else (no profile set, a non-SSO profile, filter
+// words given) falls through to the same catalog pick the switch uses. Neither
+// needs a token or the network.
+func consoleTarget(sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, error) {
 	if len(query) == 0 {
 		session, ar, why := activeTarget(sessions)
 		if why == "" {
@@ -121,7 +119,7 @@ func consoleTarget(ctx context.Context, sessions []awsconfig.SSOSession, query [
 		// the outside "aws-use console" not using AWS_PROFILE looks like a bug.
 		fmt.Fprintf(os.Stderr, "aws-use: %s — pick an account/role instead\n", why)
 	}
-	return resolveRole(ctx, sessions, query)
+	return resolveRole(sessions, query)
 }
 
 // activeTarget resolves AWS_PROFILE to a session and account/role. The third
@@ -129,16 +127,16 @@ func consoleTarget(ctx context.Context, sessions []awsconfig.SSOSession, query [
 // can't be used — an explanation, not an error, because every reason is a cue to
 // fall back to picking rather than to give up.
 //
-// The account name is left blank: naming it costs a live sso:ListAccounts call,
-// and the row format already renders a nameless account as its bare id.
-func activeTarget(sessions []awsconfig.SSOSession) (awsconfig.SSOSession, sso.AccountRole, string) {
+// The account name is the profile's aws_use_account_name, blank for a profile
+// aws-use doesn't manage; the row format renders a nameless account as its id.
+func activeTarget(sessions []awsconfig.SSOSession) (awsconfig.SSOSession, awsconfig.Profile, string) {
 	profile := os.Getenv("AWS_PROFILE")
 	if profile == "" {
-		return awsconfig.SSOSession{}, sso.AccountRole{}, "AWS_PROFILE is not set"
+		return awsconfig.SSOSession{}, awsconfig.Profile{}, "AWS_PROFILE is not set"
 	}
 	info, ok := awsconfig.ProfileInfo(profile)
 	if !ok {
-		return awsconfig.SSOSession{}, sso.AccountRole{},
+		return awsconfig.SSOSession{}, awsconfig.Profile{},
 			fmt.Sprintf("AWS_PROFILE=%s is not an SSO-backed profile", profile)
 	}
 	// ProfileInfo only promises an sso_session; the account and role keys can be
@@ -146,19 +144,15 @@ func activeTarget(sessions []awsconfig.SSOSession) (awsconfig.SSOSession, sso.Ac
 	// rather than letting the empty fields fail deeper down where the message
 	// would name the session instead of the malformed profile.
 	if info.AccountID == "" || info.RoleName == "" {
-		return awsconfig.SSOSession{}, sso.AccountRole{},
+		return awsconfig.SSOSession{}, awsconfig.Profile{},
 			fmt.Sprintf("AWS_PROFILE=%s has no sso_account_id/sso_role_name", profile)
 	}
 	for _, s := range sessions {
 		if s.Name == info.SSOSession {
-			return s, sso.AccountRole{
-				Session:   s.Name,
-				AccountID: info.AccountID,
-				RoleName:  info.RoleName,
-			}, ""
+			return s, info, ""
 		}
 	}
-	return awsconfig.SSOSession{}, sso.AccountRole{},
+	return awsconfig.SSOSession{}, awsconfig.Profile{},
 		fmt.Sprintf("AWS_PROFILE=%s uses sso-session %q, which is not in %s",
 			profile, info.SSOSession, awsconfig.Path())
 }

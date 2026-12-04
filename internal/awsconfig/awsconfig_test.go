@@ -3,7 +3,6 @@ package awsconfig
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -61,41 +60,10 @@ func TestProfileInfo(t *testing.T) {
 	if !ok || p.SSOSession != "dnbg" || p.AccountID != "111111111111" || p.RoleName != "AdministratorAccess" {
 		t.Errorf("ProfileInfo(existing) = %+v, %v", p, ok)
 	}
+	if p.Managed || p.AccountName != "" {
+		t.Errorf("unmarked profile read as managed: %+v", p)
+	}
 	if _, ok := ProfileInfo("nope"); ok {
 		t.Error("nonexistent profile should not resolve")
-	}
-}
-
-func TestEnsureProfileCreatesAndIsIdempotent(t *testing.T) {
-	path := writeConfig(t, sample)
-
-	p := Profile{Name: "dnbg-management-AdministratorAccess", SSOSession: "dnbg", AccountID: "626716204703", RoleName: "AdministratorAccess", Region: "us-west-2"}
-	if err := EnsureProfile(p); err != nil {
-		t.Fatal(err)
-	}
-
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(before), "[profile dnbg-management-AdministratorAccess]") {
-		t.Fatalf("profile section not written:\n%s", before)
-	}
-	if !strings.Contains(string(before), "sso_account_id = 626716204703") {
-		t.Errorf("account id not written:\n%s", before)
-	}
-
-	// Second call with identical values must not rewrite the file.
-	infoBefore, _ := os.Stat(path)
-	if err := EnsureProfile(p); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := os.ReadFile(path)
-	infoAfter, _ := os.Stat(path)
-	if string(before) != string(after) {
-		t.Errorf("idempotent EnsureProfile changed the file")
-	}
-	if infoBefore.ModTime() != infoAfter.ModTime() {
-		t.Errorf("idempotent EnsureProfile rewrote the file (mtime changed)")
 	}
 }
