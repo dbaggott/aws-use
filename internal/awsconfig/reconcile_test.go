@@ -237,8 +237,10 @@ func TestReconcileR2(t *testing.T) {
 		reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
 			role("prod-Admin", "111111111111", "prod", "Admin"),
 		}})
+		// The block is the file's last before the sync, and the sync adds its
+		// own block after it, so it must be followed by exactly that one.
 		got, _ := os.ReadFile(path)
-		if !strings.Contains(string(got), hand) {
+		if !strings.Contains(string(got), hand+"\n[profile prod-Admin]\n") {
 			t.Errorf("unmarked block changed:\n%s", got)
 		}
 	})

@@ -79,9 +79,9 @@ func SSOSessions() ([]SSOSession, error) {
 		}
 		out = append(out, SSOSession{
 			Name:     strings.TrimSpace(name),
-			StartURL: sec.Key("sso_start_url").String(),
-			Region:   sec.Key("sso_region").String(),
-			Synced:   sec.Key(keySynced).String(),
+			StartURL: value(sec, "sso_start_url"),
+			Region:   value(sec, "sso_region"),
+			Synced:   value(sec, keySynced),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -113,13 +113,23 @@ func ProfileInfo(profile string) (Profile, bool) {
 func profileFrom(name string, sec *ini.Section) Profile {
 	return Profile{
 		Name:        name,
-		SSOSession:  sec.Key("sso_session").String(),
-		AccountID:   sec.Key("sso_account_id").String(),
-		RoleName:    sec.Key("sso_role_name").String(),
-		Region:      sec.Key("region").String(),
-		Managed:     strings.EqualFold(sec.Key(keyManaged).String(), "true"),
-		AccountName: sec.Key(keyAccountName).String(),
+		SSOSession:  value(sec, "sso_session"),
+		AccountID:   value(sec, "sso_account_id"),
+		RoleName:    value(sec, "sso_role_name"),
+		Region:      value(sec, "region"),
+		Managed:     strings.EqualFold(value(sec, keyManaged), "true"),
+		AccountName: value(sec, keyAccountName),
 	}
+}
+
+// value reads a key without adding it: ini's Section.Key creates a missing key,
+// which a later write of the file would then carry with an empty value.
+func value(sec *ini.Section, key string) string {
+	k, err := sec.GetKey(key)
+	if err != nil {
+		return ""
+	}
+	return k.String()
 }
 
 // profiles returns every [profile NAME] block in f, in file order.
