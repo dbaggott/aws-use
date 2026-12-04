@@ -48,7 +48,7 @@ Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet
 curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.6 sh
 ```
 
-Release archives from `v0.1.6` on carry a build provenance attestation. When `gh` is installed and logged in, `install.sh` verifies it and stops if it fails; otherwise it says provenance was not verified and installs anyway. To check an archive by hand:
+Release archives from `v0.1.6` on carry a build provenance attestation. When `gh` is installed and logged in, `install.sh` verifies it and stops if it fails; otherwise it says provenance was not verified and installs anyway. Under `sudo sh`, `gh` runs as root, which usually has no login, so a `sudo` install is not verified. To check an archive by hand:
 
 ```sh
 gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use \

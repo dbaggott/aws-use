@@ -54,7 +54,8 @@ verify_provenance() {
 	case "$help" in
 	*--source-ref*) ;;
 	*)
-		provenance_unverified "$(gh --version 2>/dev/null | head -n 1) is too old to verify with --source-ref"
+		gh_version=$(gh --version 2>/dev/null | head -n 1) || gh_version=
+		provenance_unverified "${gh_version:-this gh} is too old to verify with --source-ref"
 		return
 		;;
 	esac
@@ -68,7 +69,7 @@ verify_provenance() {
 	4) provenance_unverified "gh is not logged in" ;;
 	*)
 		cat "$tmp/provenance.log" >&2
-		die "provenance verification failed for $asset ($tag): it does not match an attestation from $repo's release workflow"
+		die "provenance verification failed for $asset ($tag); gh's output is above"
 		;;
 	esac
 }
