@@ -40,6 +40,8 @@ hook="$(printf '%s\n' "$hook" | sed "s#$emitted#'$stub'#g")"
 eval "$hook"
 
 check "passthrough (ls)" "PASSTHROUGH: ls" "$(aws-use ls)"
+# `sync` must pass through, or the hook would run it as a switch for "sync".
+check "passthrough (sync)" "PASSTHROUGH: sync dnbg" "$(aws-use sync dnbg)"
 # `console` and its `open` alias must pass through, or the hook would rewrite
 # them into `use console …` and switch the shell instead of opening a browser.
 check "passthrough (console)" "PASSTHROUGH: console prod" "$(aws-use console prod)"
