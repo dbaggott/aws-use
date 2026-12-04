@@ -37,6 +37,21 @@ hook="$("$REAL" shellenv)"
 # The emitted path is single-quoted, so the capture includes its quotes.
 emitted="$(printf '%s\n' "$hook" | sed -n 's/^ *command \(.*\) "\$@"$/\1/p' | head -1)"
 hook="$(printf '%s\n' "$hook" | sed "s#$emitted#'$stub'#g")"
+
+check "--no-alias leaves au undefined" "undefined" \
+  "$(eval "$("$REAL" shellenv --no-alias)"; type au >/dev/null 2>&1 && echo defined || echo undefined)"
+
+# An au the user defined before the hook is kept. Each step is its own
+# top-level line, so it is parsed after the one before has run.
+if [ -n "${BASH_VERSION:-}" ]; then shopt -s expand_aliases; fi
+alias au='echo alias-mine'
+eval "$hook"
+check "an au alias defined earlier is kept" "alias-mine" "$(au)"
+unalias au
+au() { echo function-mine; }
+eval "$hook"
+check "an au function defined earlier is kept" "function-mine" "$(au)"
+unset -f au
 eval "$hook"
 
 check "passthrough (ls)" "PASSTHROUGH: ls" "$(aws-use ls)"
@@ -52,12 +67,20 @@ unset AWS_PROFILE; aws-use dnbg admin >/dev/null 2>&1; check "query switch" "swi
 # `login` is no longer a command, so the hook runs it as a switch filter word.
 unset AWS_PROFILE; aws-use login >/dev/null 2>&1; check "login is a filter word" "switched-login" "${AWS_PROFILE:-}"
 unset AWS_PROFILE; aws-use use foo >/dev/null 2>&1; check "explicit use (stripped)" "switched-foo" "${AWS_PROFILE:-}"
+check "au passes through" "PASSTHROUGH: ls" "$(au ls)"
+unset AWS_PROFILE; au dnbg admin >/dev/null 2>&1; check "au switches" "switched-dnbg" "${AWS_PROFILE:-}"
 
 # The hook embeds the binary's own path, so a path with shell syntax in it
 # must reach the binary literally rather than be expanded by the eval.
 odd="$stubdir/it's \$HOME \`x\`"
 mkdir -p "$odd"
 cp "$REAL" "$odd/aws-use"
+# An au the user defines after the hook replaces it and leaves aws-use alone.
+au() { echo mine; }
+check "an au defined later replaces the hook's" "mine" "$(au)"
+check "an au defined later leaves aws-use working" "PASSTHROUGH: ls" "$(aws-use ls)"
+unset -f au
+
 check "binary path with shell syntax" "$("$REAL" version)" "$(eval "$("$odd/aws-use" shellenv)"; aws-use version)"
 
 echo "---- $pass passed, $fail failed ----"

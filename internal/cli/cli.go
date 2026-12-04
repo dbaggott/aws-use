@@ -63,7 +63,9 @@ the profile on demand (signing you in automatically when the token has expired).
 
 Requires the shell hook, added once to your ~/.zshrc or ~/.bashrc:
   eval "$(aws-use shellenv)"
-Without it, aws-use prints the profile it picked but can't change your shell.`,
+Without it, aws-use prints the profile it picked but can't change your shell.
+The hook also makes "au" a short alias for aws-use, unless "au" is already
+taken; "aws-use shellenv --no-alias" leaves the alias out.`,
 		Example: `  aws-use                 pick an account/role interactively, then switch
   aws-use prod            filter to matches of "prod"
   aws-use dnbg admin      jump to the dnbg session's admin role
@@ -111,15 +113,7 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 		},
 		newConsoleCmd(),
 		newLogoutCmd(),
-		// Hidden from help/completion (still runnable): setup you do once, and the
-		// hook is already documented in the long description, README, and caveats.
-		&cobra.Command{
-			Use:    "shellenv",
-			Short:  "Print the shell hook to add to your shell rc",
-			Hidden: true,
-			Args:   cobra.NoArgs,
-			RunE:   func(cmd *cobra.Command, args []string) error { fmt.Print(shellHook()); return nil },
-		},
+		newShellenvCmd(),
 		// Hidden from help/completion (still runnable): the --version flag covers it.
 		&cobra.Command{
 			Use:    "version",
@@ -130,6 +124,22 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 		},
 	)
 	return root
+}
+
+// newShellenvCmd prints the shell hook. It is hidden from help/completion (still
+// runnable): setup you do once, and the hook is already documented in the long
+// description, README, and caveats.
+func newShellenvCmd() *cobra.Command {
+	var noAlias bool
+	cmd := &cobra.Command{
+		Use:    "shellenv",
+		Short:  "Print the shell hook to add to your shell rc",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE:   func(cmd *cobra.Command, args []string) error { fmt.Print(shellHook(!noAlias)); return nil },
+	}
+	cmd.Flags().BoolVar(&noAlias, "no-alias", false, `don't define "au" as a short alias for aws-use`)
+	return cmd
 }
 
 // commandWords is every name and alias of a root subcommand, lowercased,
