@@ -73,7 +73,7 @@ func RegionHome(r string) (string, error) {
 		}
 		return fmt.Sprintf("https://%s/console/home?region=%s", host, r), nil
 	}
-	return "", fmt.Errorf("region %q is in no partition aws-use knows a console host for, so it cannot build a console URL there", r)
+	return "", fmt.Errorf("region %q matches no partition aws-use knows a console host for, so it cannot build a console URL there (is it misspelled?)", r)
 }
 
 // portalBase validates that startURL is an access portal URL a shortcut link can
@@ -120,8 +120,9 @@ type partition struct {
 // from it, and validateDestination accepts a destination only on one of them.
 //
 // Each regions pattern is the partition's `regionRegex` in `partitions.json`
-// from aws-sdk-go-v2's internal/endpoints/awsrulesfn, copied at v1.48.0 because
-// that package is internal. Partitions the SDK lists that are not here
+// from aws-sdk-go-v2's internal/endpoints/awsrulesfn, copied from the module at
+// v1.48.0 (not necessarily the version go.mod requires) because that package is
+// internal. Partitions the SDK lists that are not here
 // (aws-eusc and the aws-iso* partitions) have no console host aws-use can cite,
 // so their regions take RegionHome's error path. A region matching none of the
 // patterns, including a prefix AWS adds later, does too: only the aws pattern
