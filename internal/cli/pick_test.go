@@ -15,7 +15,7 @@ func newTestPicker(query string) picker {
 	for i, r := range readmeRoles {
 		labels[i] = r.AccountName + " " + r.RoleName
 	}
-	return newPicker("account / role", labels, roleFields(readmeRoles), query, lipgloss.NewRenderer(io.Discard))
+	return newPicker("account / role", labels, roleFields(readmeRoles, false), query, lipgloss.NewRenderer(io.Discard))
 }
 
 // press feeds keys to the picker as the terminal would and returns the model

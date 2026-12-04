@@ -48,8 +48,8 @@ func TestCompleteFilter(t *testing.T) {
 	if len(pref) != 1 || pref[0] != "dnbg" {
 		t.Errorf("prefix 'dn': got %v", pref)
 	}
-	// Once a word names a session, the switch targets it — no more session
-	// completions (you can't filter across two sessions).
+	// Once a word names a session, the list is narrowed to it — no more
+	// session completions.
 	after, _ := completeFilter(nil, []string{"dnbg"}, "")
 	if len(after) != 0 {
 		t.Errorf("session already chosen should yield no completions, got %v", after)
@@ -85,29 +85,70 @@ func TestProfileName(t *testing.T) {
 	}
 }
 
-func TestResolveSession(t *testing.T) {
+func TestSessionWord(t *testing.T) {
 	two := []awsconfig.SSOSession{{Name: "dnbg"}, {Name: "qhcorp"}}
 
-	// A query term matching a session name selects it and is consumed.
-	s, terms, err := resolveSession(two, []string{"qhcorp", "admin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Name != "qhcorp" {
-		t.Errorf("want session qhcorp, got %q", s.Name)
-	}
-	if len(terms) != 1 || terms[0] != "admin" {
-		t.Errorf("want remaining terms [admin], got %v", terms)
+	// A query word equal to a session name, in any case, selects it and is
+	// consumed.
+	s, terms, ok := sessionWord(two, []string{"admin", "QHCorp", "prod"})
+	if !ok || s.Name != "qhcorp" || !reflect.DeepEqual(terms, []string{"admin", "prod"}) {
+		t.Errorf("got %q, %v, %v; want qhcorp, [admin prod], true", s.Name, terms, ok)
 	}
 
-	// A single session is used regardless, with the query passed through intact.
-	one := []awsconfig.SSOSession{{Name: "only"}}
-	s2, terms2, err := resolveSession(one, []string{"foo", "bar"})
-	if err != nil {
-		t.Fatal(err)
+	// No session word: the query is passed through intact.
+	if _, terms, ok := sessionWord(two, []string{"qh", "admin"}); ok || len(terms) != 2 {
+		t.Errorf("partial name: terms=%v ok=%v", terms, ok)
 	}
-	if s2.Name != "only" || len(terms2) != 2 {
-		t.Errorf("single session: got %q terms=%v", s2.Name, terms2)
+
+	// A single session takes no word, so its name still filters roles.
+	one := []awsconfig.SSOSession{{Name: "only"}}
+	if _, terms, ok := sessionWord(one, []string{"only", "bar"}); ok || len(terms) != 2 {
+		t.Errorf("single session: terms=%v ok=%v", terms, ok)
+	}
+}
+
+func TestRankingAcrossSessions(t *testing.T) {
+	roles := []awsconfig.Profile{
+		{Name: "acme-prod-Admin", SSOSession: "acme", AccountName: "acme-prod", AccountID: "111111111111", RoleName: "Admin"},
+		{Name: "acme-dev-Admin", SSOSession: "acme", AccountName: "acme-dev", AccountID: "222222222222", RoleName: "Admin"},
+		{Name: "beta-prod-Admin", SSOSession: "beta", AccountName: "beta-prod", AccountID: "333333333333", RoleName: "Admin"},
+		{Name: "corp-ReadOnly", SSOSession: "beta", AccountName: "corp", AccountID: "444444444444", RoleName: "ReadOnly"},
+	}
+	switches := map[string]string{
+		// The session is a field: a word naming it in part picks among its roles.
+		"bet prod":   "beta-prod-Admin",
+		"acm prod":   "acme-prod-Admin",
+		"bet admin":  "beta-prod-Admin",
+		"readonly":   "corp-ReadOnly",
+		"acme admin": "", // two roles in acme
+	}
+	for query, want := range switches {
+		got, ok, picks := lookup(roles, query)
+		switch {
+		case want == "" && ok:
+			t.Errorf("%q: switched to %s, want the picker", query, got.Name)
+		case want != "" && (!ok || got.Name != want):
+			t.Errorf("%q: switched %v to %s (picks %v), want %s", query, ok, got.Name, picks, want)
+		}
+	}
+	// Words matching roles in both sessions open the picker with both.
+	if _, ok, picks := lookup(roles, "prod"); ok || !reflect.DeepEqual(picks, []string{"acme-prod/Admin", "beta-prod/Admin"}) {
+		t.Errorf("prod: switched %v, picks %v", ok, picks)
+	}
+
+	// Within one session the session is no field, so a word equal to its name
+	// can't tie every role at the exact tier.
+	one := []awsconfig.Profile{
+		{SSOSession: "acme", AccountName: "acme", AccountID: "111111111111", RoleName: "Admin"},
+		{SSOSession: "acme", AccountName: "acme-production", AccountID: "222222222222", RoleName: "Admin"},
+	}
+	if got, ok, picks := lookup(one, "acme"); !ok || got.AccountName != "acme" {
+		t.Errorf("one session, acme: switched %v to %s, picks %v", ok, got.AccountName, picks)
+	}
+	for _, f := range roleFields(one, false) {
+		if len(f) != 3 {
+			t.Errorf("one session: fields %v", f)
+		}
 	}
 }
 
@@ -120,9 +161,14 @@ var readmeRoles = []awsconfig.Profile{
 }
 
 // lookup is the command-line half of resolveRole: the role a query names
-// outright, or else the ranked roles the picker would open with.
+// outright, or else the ranked roles the picker would open with. Every session
+// is a field when roles span more than one.
 func lookup(roles []awsconfig.Profile, query string) (awsconfig.Profile, bool, []string) {
-	results := match.Rank(roleFields(roles), query)
+	withSession := false
+	for _, r := range roles {
+		withSession = withSession || r.SSOSession != roles[0].SSOSession
+	}
+	results := match.Rank(roleFields(roles, withSession), query)
 	if i, ok := match.Unambiguous(results); ok {
 		return roles[i], true, nil
 	}
