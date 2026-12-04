@@ -1,6 +1,8 @@
 package sso
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,5 +106,73 @@ func TestValidTokenAndWriteRoundTrip(t *testing.T) {
 	}
 	if _, ok := ValidToken("dnbg"); ok {
 		t.Error("malformed token file should be invalid")
+	}
+}
+
+func callback(h http.Handler, query string) int {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/callback?"+query, nil))
+	return rec.Code
+}
+
+func TestCallbackIgnoresWrongState(t *testing.T) {
+	results := make(chan callbackResult, 1)
+	h := callbackHandler("good", results)
+
+	for _, q := range []string{"state=bad&code=attacker", "state=bad&error=access_denied", "code=nostate"} {
+		if got := callback(h, q); got != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", q, got)
+		}
+	}
+	if len(results) != 0 {
+		t.Fatal("a request with the wrong state reached the login")
+	}
+
+	callback(h, "state=good&code=real")
+	if res := <-results; res.code != "real" || res.err != nil {
+		t.Errorf("result = %+v, want code real", res)
+	}
+}
+
+// An error redirect without a state still ends the login, rather than leaving
+// the user waiting out the timeout.
+func TestCallbackReportsStatelessError(t *testing.T) {
+	results := make(chan callbackResult, 1)
+	callback(callbackHandler("good", results), "error=access_denied")
+	if res := <-results; res.err == nil {
+		t.Errorf("result = %+v, want an error", res)
+	}
+}
+
+func TestCallbackKeepsFirstResult(t *testing.T) {
+	results := make(chan callbackResult, 1)
+	h := callbackHandler("s", results)
+	done := make(chan struct{})
+	go func() {
+		callback(h, "state=s&code=first")
+		for range 3 {
+			callback(h, "state=s&error=e")
+			callback(h, "state=s&code=later")
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("repeated callbacks blocked the handler")
+	}
+	if res := <-results; res.code != "first" {
+		t.Errorf("result = %+v, want the first code", res)
+	}
+}
+
+func TestClientConfigRejectsNonRegions(t *testing.T) {
+	if _, err := clientConfig("us-west-2"); err != nil {
+		t.Errorf("clientConfig(us-west-2): %v", err)
+	}
+	for _, bad := range []string{"", "evil.com/#"} {
+		if _, err := clientConfig(bad); err == nil {
+			t.Errorf("clientConfig(%q) = nil error", bad)
+		}
 	}
 }

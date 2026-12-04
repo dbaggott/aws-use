@@ -16,8 +16,9 @@ package console
 import (
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
+
+	"github.com/dbaggott/aws-use/internal/region"
 )
 
 // URL returns the access portal shortcut link that opens the console for the
@@ -53,19 +54,13 @@ func URL(startURL, accountID, roleName, destination string) (string, error) {
 	return portal + "/#/console?" + q.Encode(), nil
 }
 
-// regionRe is the shape of every AWS region code (us-east-1, ap-southeast-3,
-// us-gov-west-1, cn-north-1) — an allowlist rather than an escaping problem,
-// because the region lands in the *host* of the destination URL, where a
-// percent-escape is not valid syntax.
-var regionRe = regexp.MustCompile(`^[a-z0-9-]+$`)
-
 // RegionHome is the console home page for a region — the destination used when
 // the caller asks for a region but no specific page.
-func RegionHome(region string) (string, error) {
-	if !regionRe.MatchString(region) {
-		return "", fmt.Errorf("%q is not a region code (expected something like us-east-1)", region)
+func RegionHome(r string) (string, error) {
+	if err := region.Validate(r); err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("https://%s.console.aws.amazon.com/console/home?region=%s", region, region), nil
+	return fmt.Sprintf("https://%s.console.aws.amazon.com/console/home?region=%s", r, r), nil
 }
 
 // portalBase validates that startURL is an access portal URL a shortcut link can

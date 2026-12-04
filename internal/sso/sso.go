@@ -25,7 +25,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc"
 	oidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
+	"github.com/dbaggott/aws-use/internal/atomicfile"
 	"github.com/dbaggott/aws-use/internal/browser"
+	"github.com/dbaggott/aws-use/internal/region"
 )
 
 const scope = "sso:account:access"
@@ -120,7 +122,7 @@ func writeToken(sessionName string, t cachedToken) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(cachePath(sessionName), b, 0o600)
+	return atomicfile.Write(cachePath(sessionName), b, 0o600)
 }
 
 // Login runs the device-authorization flow against the session's start URL,
@@ -150,7 +152,10 @@ func Login(ctx context.Context, sessionName, startURL, region string) (string, e
 }
 
 func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	cfg := aws.Config{Region: region, Credentials: aws.AnonymousCredentials{}}
+	cfg, err := clientConfig(region)
+	if err != nil {
+		return "", err
+	}
 	oidc := ssooidc.NewFromConfig(cfg)
 
 	reg, err := oidc.RegisterClient(ctx, &ssooidc.RegisterClientInput{
@@ -231,7 +236,10 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 // cheaper than Discover (no per-account role listing) — used to label the active
 // account in `current`.
 func AccountName(ctx context.Context, region, accessToken, accountID string) (string, error) {
-	cfg := aws.Config{Region: region, Credentials: aws.AnonymousCredentials{}}
+	cfg, err := clientConfig(region)
+	if err != nil {
+		return "", err
+	}
 	client := sso.NewFromConfig(cfg)
 	p := sso.NewListAccountsPaginator(client, &sso.ListAccountsInput{AccessToken: aws.String(accessToken)})
 	for p.HasMorePages() {
@@ -250,7 +258,10 @@ func AccountName(ctx context.Context, region, accessToken, accountID string) (st
 
 // Discover lists every (account, role) the access token can assume in a session.
 func Discover(ctx context.Context, sessionName, region, accessToken string) ([]AccountRole, error) {
-	cfg := aws.Config{Region: region, Credentials: aws.AnonymousCredentials{}}
+	cfg, err := clientConfig(region)
+	if err != nil {
+		return nil, err
+	}
 	client := sso.NewFromConfig(cfg)
 
 	var out []AccountRole
@@ -298,7 +309,10 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 	defer func() { _ = ln.Close() }()
 	redirect := fmt.Sprintf("http://127.0.0.1:%d/oauth/callback", ln.Addr().(*net.TCPAddr).Port)
 
-	cfg := aws.Config{Region: region, Credentials: aws.AnonymousCredentials{}}
+	cfg, err := clientConfig(region)
+	if err != nil {
+		return "", err
+	}
 	oidc := ssooidc.NewFromConfig(cfg)
 
 	reg, err := oidc.RegisterClient(ctx, &ssooidc.RegisterClientInput{
@@ -336,26 +350,9 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 	q.Set("code_challenge_method", "S256")
 	authURL := fmt.Sprintf("https://oidc.%s.amazonaws.com/authorize?%s", region, q.Encode())
 
-	codeCh := make(chan string, 1)
-	errCh := make(chan error, 1)
+	results := make(chan callbackResult, 1)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
-		qs := r.URL.Query()
-		switch {
-		case qs.Get("error") != "":
-			http.Error(w, "aws-use: sign-in failed: "+qs.Get("error"), http.StatusBadRequest)
-			errCh <- fmt.Errorf("authorization failed: %s", qs.Get("error"))
-		case qs.Get("state") != state:
-			http.Error(w, "aws-use: state mismatch", http.StatusBadRequest)
-			errCh <- errors.New("state mismatch in callback")
-		case qs.Get("code") == "":
-			http.Error(w, "aws-use: no authorization code", http.StatusBadRequest)
-			errCh <- errors.New("no authorization code in callback")
-		default:
-			_, _ = fmt.Fprintln(w, "aws-use: sign-in complete — you can close this window.")
-			codeCh <- qs.Get("code")
-		}
-	})
+	mux.Handle("/oauth/callback", callbackHandler(state, results))
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	defer func() { _ = srv.Shutdown(context.Background()) }()
@@ -366,9 +363,11 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 
 	var code string
 	select {
-	case code = <-codeCh:
-	case err = <-errCh:
-		return "", err
+	case res := <-results:
+		if res.err != nil {
+			return "", res.err
+		}
+		code = res.code
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-time.After(5 * time.Minute):
@@ -412,7 +411,10 @@ func Refresh(ctx context.Context, sessionName, region string) (string, error) {
 	if !ok || ct.RefreshToken == "" || ct.ClientID == "" || ct.ClientSecret == "" {
 		return "", errors.New("no refresh token")
 	}
-	cfg := aws.Config{Region: region, Credentials: aws.AnonymousCredentials{}}
+	cfg, err := clientConfig(region)
+	if err != nil {
+		return "", err
+	}
 	oidc := ssooidc.NewFromConfig(cfg)
 	tok, err := oidc.CreateToken(ctx, &ssooidc.CreateTokenInput{
 		ClientId:     aws.String(ct.ClientID),
@@ -432,6 +434,56 @@ func Refresh(ctx context.Context, sessionName, region string) (string, error) {
 		return "", fmt.Errorf("writing token cache: %w", err)
 	}
 	return ct.AccessToken, nil
+}
+
+// callbackResult is the outcome of the browser's redirect to the callback:
+// an authorization code or the reason there isn't one.
+type callbackResult struct {
+	code string
+	err  error
+}
+
+// callbackHandler receives the browser's redirect back from the /authorize
+// page and delivers the first result to results, which must have room for one.
+// Any local process can reach it, so a code is accepted only with the matching
+// state, and nothing that arrives after the first result can block a handler.
+// An error redirect is accepted without a state too, since the user would
+// otherwise wait out the timeout; the worst a local process can do with that
+// is abort the sign-in.
+func callbackHandler(state string, results chan<- callbackResult) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		qs := r.URL.Query()
+		got := qs.Get("state")
+		var res callbackResult
+		switch {
+		case qs.Get("error") != "" && (got == state || got == ""):
+			http.Error(w, "aws-use: sign-in failed: "+qs.Get("error"), http.StatusBadRequest)
+			res.err = fmt.Errorf("authorization failed: %s", qs.Get("error"))
+		case got != state:
+			http.Error(w, "aws-use: state mismatch", http.StatusBadRequest)
+			return
+		case qs.Get("code") == "":
+			http.Error(w, "aws-use: no authorization code", http.StatusBadRequest)
+			res.err = errors.New("no authorization code in callback")
+		default:
+			_, _ = fmt.Fprintln(w, "aws-use: sign-in complete — you can close this window.")
+			res.code = qs.Get("code")
+		}
+		select {
+		case results <- res:
+		default:
+		}
+	}
+}
+
+// clientConfig is the anonymous SDK config for the SSO and OIDC APIs in a
+// region. The region becomes part of a URL host, here and in the authorize URL
+// loginPKCE builds, so it must have a region code's shape.
+func clientConfig(r string) (aws.Config, error) {
+	if err := region.Validate(r); err != nil {
+		return aws.Config{}, fmt.Errorf("SSO region: %w", err)
+	}
+	return aws.Config{Region: r, Credentials: aws.AnonymousCredentials{}}, nil
 }
 
 // randURLToken returns n random bytes as an unpadded base64url string — the PKCE

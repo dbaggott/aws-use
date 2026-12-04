@@ -48,6 +48,12 @@ Needs at least one `[sso-session …]` block in `~/.aws/config`. No sessions yet
 curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | AWS_USE_VERSION=v0.1.5 sh
 ```
 
+Each release archive carries a build provenance attestation. To check one came from this repo's release workflow:
+
+```sh
+gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use
+```
+
 Only Homebrew installs shell completions. To install by hand, download `aws-use_<os>_<arch>.tar.gz` from the [releases page](https://github.com/dbaggott/aws-use/releases) and put `aws-use` on your `PATH`.
 </details>
 
@@ -85,11 +91,12 @@ aws-use console --print                                 # print the link instead
 <details>
 <summary>Development</summary>
 
-Needs Go 1.25+.
+Needs Go 1.26+.
 
 ```sh
 source dev.sh    # build from the checkout and load the hook + completion into this shell
 make test        # go test -race -cover
+make vulncheck   # govulncheck: reachable vulnerabilities only
 make lint        # golangci-lint + gofmt
 make shellcheck  # lint the shell hook, install.sh + test harness
 make shelltest   # run the hook under bash 3.2 and zsh

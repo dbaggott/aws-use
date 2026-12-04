@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"strings"
 )
 
 // shellHookFmt is the shell function printed by `aws-use shellenv`. `%[1]s` is
@@ -17,14 +18,14 @@ const shellHookFmt = `# aws-use shell hook. Add to your ~/.zshrc or ~/.bashrc:
 aws-use() {
   case "${1:-}" in
     ls|console|open|login|current|shellenv|version|completion|help|-h|--help|--version|__complete*)
-      command "%[1]s" "$@"
+      command %[1]s "$@"
       ;;
     *)
       # Accept an explicit leading "use" too, so "aws-use use dnbg" does not
       # become "aws-use use use dnbg".
       [ "${1:-}" = "use" ] && shift
       local _out
-      _out="$(command "%[1]s" use "$@")" || return $?
+      _out="$(command %[1]s use "$@")" || return $?
       [ -n "$_out" ] && eval "$_out"
       ;;
   esac
@@ -37,5 +38,11 @@ func shellHook() string {
 	if err != nil || exe == "" {
 		exe = "aws-use"
 	}
-	return fmt.Sprintf(shellHookFmt, exe)
+	return fmt.Sprintf(shellHookFmt, shellQuote(exe))
+}
+
+// shellQuote single-quotes s for POSIX shells, so no character in it — `$`,
+// a backtick, a space — is expanded when the hook is eval'd.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

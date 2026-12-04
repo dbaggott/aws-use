@@ -3,12 +3,14 @@
 package awsconfig
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/dbaggott/aws-use/internal/atomicfile"
 	"gopkg.in/ini.v1"
 )
 
@@ -143,5 +145,9 @@ func EnsureProfile(p Profile) error {
 			return err
 		}
 	}
-	return f.SaveTo(path)
+	var buf bytes.Buffer
+	if _, err := f.WriteTo(&buf); err != nil {
+		return err
+	}
+	return atomicfile.Write(path, buf.Bytes(), 0o600)
 }

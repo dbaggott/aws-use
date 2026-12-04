@@ -4,10 +4,10 @@ PKG     := github.com/dbaggott/aws-use/internal/cli
 LDFLAGS := -s -w -X $(PKG).Version=$(VERSION)
 PREFIX  ?= $(HOME)/.local
 
-.PHONY: build install uninstall test lint shellcheck shelltest fmt clean help
+.PHONY: build install uninstall test vulncheck lint shellcheck shelltest fmt clean help
 
 help:
-	@echo "Targets: build install uninstall test lint shellcheck shelltest fmt clean"
+	@echo "Targets: build install uninstall test vulncheck lint shellcheck shelltest fmt clean"
 	@echo "  install honors PREFIX (default: $(HOME)/.local) -> PREFIX/bin/$(BINARY)"
 
 build:
@@ -24,6 +24,11 @@ uninstall:
 
 test:
 	go test -race -cover ./...
+
+# Reports only vulnerabilities the code can reach, in the stdlib of the Go
+# running it — CI runs it on the same Go the release builds with.
+vulncheck:
+	go tool govulncheck ./...
 
 lint:
 	golangci-lint run ./...

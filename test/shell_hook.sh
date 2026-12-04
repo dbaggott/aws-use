@@ -34,8 +34,9 @@ chmod +x "$stub"
 # dispatch logic (case branches, leading-"use" strip, eval) against a
 # controllable backend.
 hook="$("$REAL" shellenv)"
-emitted="$(printf '%s\n' "$hook" | sed -n 's/^ *command "\(.*\)" "\$@"$/\1/p' | head -1)"
-hook="$(printf '%s\n' "$hook" | sed "s#$emitted#$stub#g")"
+# The emitted path is single-quoted, so the capture includes its quotes.
+emitted="$(printf '%s\n' "$hook" | sed -n 's/^ *command \(.*\) "\$@"$/\1/p' | head -1)"
+hook="$(printf '%s\n' "$hook" | sed "s#$emitted#'$stub'#g")"
 eval "$hook"
 
 check "passthrough (ls)" "PASSTHROUGH: ls" "$(aws-use ls)"
@@ -46,6 +47,13 @@ check "passthrough (open)" "PASSTHROUGH: open --print" "$(aws-use open --print)"
 unset AWS_PROFILE; aws-use >/dev/null 2>&1; check "bare switch" "switched-interactive" "${AWS_PROFILE:-}"
 unset AWS_PROFILE; aws-use dnbg admin >/dev/null 2>&1; check "query switch" "switched-dnbg" "${AWS_PROFILE:-}"
 unset AWS_PROFILE; aws-use use foo >/dev/null 2>&1; check "explicit use (stripped)" "switched-foo" "${AWS_PROFILE:-}"
+
+# The hook embeds the binary's own path, so a path with shell syntax in it
+# must reach the binary literally rather than be expanded by the eval.
+odd="$stubdir/it's \$HOME \`x\`"
+mkdir -p "$odd"
+cp "$REAL" "$odd/aws-use"
+check "binary path with shell syntax" "$("$REAL" version)" "$(eval "$("$odd/aws-use" shellenv)"; aws-use version)"
 
 echo "---- $pass passed, $fail failed ----"
 [ "$fail" -eq 0 ]
