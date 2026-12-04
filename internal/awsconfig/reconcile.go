@@ -87,9 +87,11 @@ func Reconcile(want []SessionRoles, now time.Time) (Result, error) {
 	return res, atomicfile.Write(path, buf.Bytes(), 0o600)
 }
 
-// Write keys as "key = value", the form the AWS CLI writes, rather than go-ini's
-// default of aligning every "=" in a section: rewriting the file must leave the
-// blocks a sync doesn't own as they were.
+// Write keys as "key = value", the form `aws configure` writes, rather than
+// go-ini's default of aligning every "=" in a section. The whole file is
+// rewritten, so blocks a sync doesn't own keep their keys and values, and keep
+// their bytes too when already in this form; any other layout is normalized to
+// it once.
 func init() {
 	ini.PrettyFormat = false
 	ini.PrettyEqual = true

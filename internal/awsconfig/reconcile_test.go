@@ -245,6 +245,20 @@ func TestReconcileR2(t *testing.T) {
 		}
 	})
 
+	t.Run("an unmarked block in another layout keeps its keys and values", func(t *testing.T) {
+		// Aligned "=", as earlier aws-use versions wrote, and a bare "key=value".
+		path := writeConfig(t, twoSessions+"\n# my own profile\n[profile mine]\nsso_session    = acme\nregion=us-east-1\noutput         = json\n")
+		reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		got, _ := os.ReadFile(path)
+		// Normalized once to the AWS CLI's "key = value", comment kept.
+		want := "# my own profile\n[profile mine]\nsso_session = acme\nregion = us-east-1\noutput = json\n\n[profile prod-Admin]\n"
+		if !strings.Contains(string(got), want) {
+			t.Errorf("unmarked block's content changed:\n%s", got)
+		}
+	})
+
 	t.Run("an unmarked block with a wanted name is taken over", func(t *testing.T) {
 		path := writeConfig(t, twoSessions+"\n[profile prod-Admin]\nsso_session = acme\nsso_account_id = 111111111111\nsso_role_name = Admin\nregion = us-west-2\noutput = json\n")
 		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
