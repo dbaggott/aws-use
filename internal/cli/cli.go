@@ -19,7 +19,7 @@ import (
 // Version is overridden at build time via -ldflags.
 var Version = "dev"
 
-// profileTemplate controls the profile names `sync` writes. Tokens: {session},
+// defaultProfileTemplate names the profiles `sync` writes. Tokens: {session},
 // {account}, {role}. Overridable with AWS_USE_PROFILE_TEMPLATE.
 const defaultProfileTemplate = "{session}-{account}-{role}"
 

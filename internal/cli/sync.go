@@ -205,6 +205,7 @@ func signIn(ctx context.Context, s awsconfig.SSOSession) (token, how string, err
 func confirmRemoval(s awsconfig.SSOSession) bool {
 	profiles, err := catalog(s.Name)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: not offering to remove the portal: %v\n", s.Name, err)
 		return false
 	}
 	yes, asked := ask(fmt.Sprintf("Remove portal %s and its %d profiles managed by aws-use? [y/N] ", s.Name, len(profiles)), false)
