@@ -134,7 +134,7 @@ Without it, aws-use prints the profile it picked but can't change your shell.`,
 
 // commandWords is every name and alias of a root subcommand, lowercased,
 // help and completion included. `aws-use <word>` runs that command, so a
-// session with such a name can't be picked by it.
+// session with such a name can't be picked with `aws-use <name>`.
 func commandWords() map[string]bool {
 	root := newRoot()
 	// Execute adds these two; the set must hold them before it runs.
