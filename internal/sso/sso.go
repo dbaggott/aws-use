@@ -264,10 +264,12 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 	}
 }
 
-// Client is the part of the SSO API aws-use uses: discovery and the role check.
+// Client is the part of the SSO API aws-use uses: discovery, the role check
+// and logout.
 type Client interface {
 	DiscoveryClient
 	RoleCredentialsClient
+	LogoutClient
 }
 
 // DiscoveryClient is the part of the SSO API discovery uses.

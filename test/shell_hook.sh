@@ -46,6 +46,7 @@ check "passthrough (sync)" "PASSTHROUGH: sync dnbg" "$(aws-use sync dnbg)"
 # them into `use console …` and switch the shell instead of opening a browser.
 check "passthrough (console)" "PASSTHROUGH: console prod" "$(aws-use console prod)"
 check "passthrough (open)" "PASSTHROUGH: open --print" "$(aws-use open --print)"
+check "passthrough (logout)" "PASSTHROUGH: logout dnbg" "$(aws-use logout dnbg)"
 unset AWS_PROFILE; aws-use >/dev/null 2>&1; check "bare switch" "switched-interactive" "${AWS_PROFILE:-}"
 unset AWS_PROFILE; aws-use dnbg admin >/dev/null 2>&1; check "query switch" "switched-dnbg" "${AWS_PROFILE:-}"
 # `login` is no longer a command, so the hook runs it as a switch filter word.
