@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
 )
+
+// roleCheckTimeout bounds each role check, so a hung network delays a switch by
+// this much at most before it warns and goes on. Swapped out by tests.
+var roleCheckTimeout = 10 * time.Second
 
 // verifyRole checks with the portal that the role a command chose is still
 // assigned to the user, since the catalog is only as fresh as the last sync,
@@ -16,25 +21,22 @@ import (
 //
 // A role that is gone is re-synced out of the catalog and the picker reopens on
 // the rest, with search typed in. A refused token signs in again and checks
-// once more, when mayLogin allows a browser sign-in; a second refusal, or any
-// other failure, only warns: the check detects a stale catalog and doesn't
-// gate access. action names what happens next, for the warning.
+// once more, when mayLogin allows a browser sign-in; a second refusal, a failed
+// sign-in, or any other failure only warns: the check detects a stale catalog
+// and doesn't gate access. action names what happens next, for the warning.
 func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile, token, search, action string, mayLogin bool) (awsconfig.Profile, error) {
 	block, ok := awsconfig.ProfileInfo(p.Name)
 	if !ok || block.AccountID == "" || block.RoleName == "" {
 		return p, fmt.Errorf("profile %s has no sso_account_id/sso_role_name in %s", p.Name, awsconfig.Path())
 	}
-	client, err := newSSOClient(s.Region)
-	if err != nil {
-		return p, err
-	}
-	status, err := sso.CheckRole(ctx, client, token, block.AccountID, block.RoleName)
+	status, err := checkRole(ctx, s, block, token)
 	if status == sso.TokenInvalid && mayLogin {
 		fmt.Fprintf(os.Stderr, "%s: the portal refused the sign-in token; signing in again\n", s.Name)
-		if token, err = login(ctx, s.Name, s.StartURL, s.Region); err != nil {
-			return p, err
+		if token, err = login(ctx, s.Name, s.StartURL, s.Region); err == nil {
+			status, err = checkRole(ctx, s, block, token)
+		} else {
+			status = sso.CheckFailed
 		}
-		status, err = sso.CheckRole(ctx, client, token, block.AccountID, block.RoleName)
 	}
 	switch status {
 	case sso.RoleOK:
@@ -46,6 +48,24 @@ func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile
 			block.RoleName, accountCell(block.AccountName, block.AccountID), err, action)
 		return p, nil
 	}
+}
+
+// checkRole runs sso.CheckRole on a profile block's account and role, within
+// roleCheckTimeout and behind the spinner.
+func checkRole(ctx context.Context, s awsconfig.SSOSession, block awsconfig.Profile, token string) (sso.RoleStatus, error) {
+	client, err := newSSOClient(s.Region)
+	if err != nil {
+		return sso.CheckFailed, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, roleCheckTimeout)
+	defer cancel()
+	status := sso.CheckFailed
+	err = spin("checking "+block.RoleName+" in "+accountCell(block.AccountName, block.AccountID), func() error {
+		var err error
+		status, err = sso.CheckRole(ctx, client, token, block.AccountID, block.RoleName)
+		return err
+	})
+	return status, err
 }
 
 // repickGone handles a role the portal no longer assigns: it says so, re-syncs

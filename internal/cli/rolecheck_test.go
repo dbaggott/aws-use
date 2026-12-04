@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
@@ -218,6 +219,37 @@ func TestSwitchWhenTheCheckFails(t *testing.T) {
 	}
 	if tr.listAccounts != 0 {
 		t.Error("a failed check re-synced")
+	}
+}
+
+func TestSwitchWhenTheSignInFails(t *testing.T) {
+	acmeAPI, _, tr := syncedAPIs(t)
+	acmeAPI.check = checkAnswers(errTokenRefused)
+	n := 0
+	login = func(context.Context, string, string, string) (string, error) {
+		n++
+		return "", errors.New("sign-in declined")
+	}
+
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if n != 1 || tr.getRole != 1 || !strings.Contains(stderr, "could not check ReadOnly") {
+		t.Errorf("%d logins, %d checks; stderr:\n%s", n, tr.getRole, stderr)
+	}
+}
+
+func TestSwitchWhenTheCheckHangs(t *testing.T) {
+	acmeAPI, _, _ := syncedAPIs(t)
+	old := roleCheckTimeout
+	roleCheckTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { roleCheckTimeout = old })
+	acmeAPI.hang = true
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" ||
+		!strings.Contains(stderr, "deadline exceeded") || !strings.Contains(stderr, "switching anyway") {
+		t.Errorf("switch: %q, %v\n%s", out, err, stderr)
 	}
 }
 

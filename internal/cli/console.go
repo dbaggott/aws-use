@@ -29,9 +29,10 @@ func newConsoleCmd() *cobra.Command {
 		Long: `Open the AWS Management Console, signed in as an account/role.
 
 With no filter words this opens the console for your active AWS_PROFILE. That
-path needs no network and no valid SSO token — the link is built from
-~/.aws/config alone, and the browser signs in with its own access portal
-session. Filter words select a different account/role exactly as switching does
+path needs no valid SSO token — the link is built from ~/.aws/config alone, and
+the browser signs in with its own access portal session. When your CLI session
+is signed in, or can be renewed without a browser, aws-use first checks with
+AWS that the role is still yours, as switching does. Filter words select a different account/role exactly as switching does
 (session names, then account names, IDs and roles), and never change your shell.
 
 Not every role can necessarily be used in the console, and Identity Center does

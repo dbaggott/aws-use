@@ -61,6 +61,7 @@ type stubSSO struct {
 	// them; otherwise a role is refused unless it is granted.
 	checks []*ssoapi.GetRoleCredentialsInput
 	check  func(s *stubSSO, in *ssoapi.GetRoleCredentialsInput) error
+	hang   bool // GetRoleCredentials waits for its context to end
 }
 
 // errRoleGone is the generic API error the portal returns for an account and
@@ -69,11 +70,15 @@ var errRoleGone = &smithy.GenericAPIError{Code: "ForbiddenException", Message: "
 
 var errTokenRefused = &ssotypes.UnauthorizedException{Message: aws.String("Session token not found or invalid")}
 
-func (s *stubSSO) GetRoleCredentials(_ context.Context, in *ssoapi.GetRoleCredentialsInput, _ ...func(*ssoapi.Options)) (*ssoapi.GetRoleCredentialsOutput, error) {
+func (s *stubSSO) GetRoleCredentials(ctx context.Context, in *ssoapi.GetRoleCredentialsInput, _ ...func(*ssoapi.Options)) (*ssoapi.GetRoleCredentialsOutput, error) {
 	s.tr.mu.Lock()
 	s.tr.getRole++
 	s.checks = append(s.checks, in)
 	s.tr.mu.Unlock()
+	if s.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	var err error
 	if s.check != nil {
 		err = s.check(s, in)

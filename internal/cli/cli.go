@@ -48,7 +48,7 @@ like "prd" works too, though an abbreviation always opens the picker to confirm.
 
 "aws-use sync" discovers everything your SSO sessions can assume and writes a
 ~/.aws/config profile for each account/role, so the switch, "ls" and "current"
-read that local catalog instead of asking AWS; run "aws-use sync" again when
+read that local catalog instead of listing them from AWS; run "aws-use sync" again when
 your access changes. A switch checks with AWS that the role is still yours, and
 if it isn't, re-syncs that session and opens the picker again. With no portal
 set up yet, the first run asks for your AWS access portal's start URL and adds
