@@ -103,7 +103,7 @@ make shelltest   # run the hook under bash 3.2 and zsh
 make install     # install the checkout's build to ~/.local/bin; or PREFIX=/usr/local
 ```
 
-**Releasing:** bump `VERSION` and merge to `main`. CI tags `v<VERSION>`, publishes the GitHub Release and updates the Homebrew formula.
+**Releasing:** bump `VERSION` and merge to `main`. CI tags `v<VERSION>`, builds and attests the archives, then publishes the GitHub Release and updates the Homebrew formula.
 </details>
 
 ## License
