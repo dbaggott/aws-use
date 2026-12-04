@@ -90,6 +90,21 @@ func portalBase(startURL string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
+// consoleHosts are the console hosts a destination may be on, itself or as a
+// subdomain such as `us-west-2.console.aws.amazon.com`. AWS documents
+// `destination` as a console URL, and the shortcut-link docs name these two:
+// https://docs.aws.amazon.com/singlesignon/latest/userguide/createshortcutlink.html
+//
+// Add a host only once those docs, or a recorded test against a real portal,
+// show the portal accepts it. Some console pages live on other hosts (such as
+// `lightsail.aws.amazon.com`), and they are rejected on purpose until then.
+var consoleHosts = []string{
+	"console.aws.amazon.com",
+	"console.amazonaws-us-gov.com",
+}
+
+// validateDestination accepts only an https URL on a console host, so a
+// shortcut link built from the user's portal cannot redirect off AWS.
 func validateDestination(destination string) error {
 	u, err := url.Parse(destination)
 	if err != nil {
@@ -98,5 +113,19 @@ func validateDestination(destination string) error {
 	if u.Scheme != "https" || u.Host == "" {
 		return fmt.Errorf("destination %q must be an absolute https console URL", destination)
 	}
-	return nil
+	if u.Port() == "" && isConsoleHost(u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("destination %q must be on an AWS console host: %s, or a subdomain of one",
+		destination, strings.Join(consoleHosts, ", "))
+}
+
+func isConsoleHost(host string) bool {
+	host = strings.ToLower(host)
+	for _, h := range consoleHosts {
+		if host == h || strings.HasSuffix(host, "."+h) {
+			return true
+		}
+	}
+	return false
 }
