@@ -51,8 +51,8 @@ like "prd" works too, though an abbreviation always opens the picker to confirm.
 read that local catalog instead of asking AWS; run "aws-use sync" again when
 your access changes. A switch checks with AWS that the role is still yours, and
 if it isn't, re-syncs that session and opens the picker again. With no portal
-set up yet, the first run asks for your AWS access portal's start URL and adds it; "aws-use sync <start-url>" adds
-another. aws-use *selects* the account/role by setting AWS_PROFILE
+set up yet, the first run asks for your AWS access portal's start URL and adds
+it; "aws-use sync <start-url>" adds another. aws-use *selects* the account/role by setting AWS_PROFILE
 to its SSO-backed profile — it does not assume the role or
 keep any credentials itself; your AWS CLI, SDKs, and Terraform resolve those from
 the profile on demand (signing you in automatically when the token has expired).
