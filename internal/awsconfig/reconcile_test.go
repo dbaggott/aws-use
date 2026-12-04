@@ -561,7 +561,7 @@ func TestReconcileUnusualProfileHeaders(t *testing.T) {
 			}
 		})
 		t.Run(header+" deletes an orphan", func(t *testing.T) {
-			path := writeConfig(t, strings.Replace(twoSessions, "acme", "other", -1)+block)
+			path := writeConfig(t, strings.ReplaceAll(twoSessions, "acme", "other")+block)
 			reconcileFile(t)
 			if got := profileNames(t, path); len(got) != 0 {
 				t.Errorf("profiles %v", got)
