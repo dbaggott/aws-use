@@ -189,8 +189,8 @@ func TestConsoleListsEverySessionWithoutSigningIn(t *testing.T) {
 	if len(*seen) != 1 || len((*seen)[0].names) != 3 {
 		t.Errorf("picker calls %+v", *seen)
 	}
-	if tr.getRole != 0 {
-		t.Errorf("%d role checks with beta logged out, want 0", tr.getRole)
+	if tr.roleChecks != 0 {
+		t.Errorf("%d role checks with beta logged out, want 0", tr.roleChecks)
 	}
 }
 

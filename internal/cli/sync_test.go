@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,8 +38,8 @@ type tracker struct {
 	mu           sync.Mutex
 	clients      int
 	listAccounts int
-	listRoles    int
-	getRole      int
+	listRoles    int // discovery's ListAccountRoles calls
+	roleChecks   int // the role check's ListAccountRoles calls
 	inflight     map[string]int
 	maxInflight  map[string]int
 	overlapped   bool // ListAccountRoles calls of two sessions ran at once
@@ -47,7 +48,7 @@ type tracker struct {
 func (tr *tracker) calls() int {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	return tr.clients + tr.listAccounts + tr.listRoles + tr.getRole
+	return tr.clients + tr.listAccounts + tr.listRoles + tr.roleChecks
 }
 
 // stubSSO is one session's SSO API: accounts, by ID, with their roles.
@@ -57,11 +58,12 @@ type stubSSO struct {
 	roles    map[string][]string
 	fail     error
 	tr       *tracker
-	// checks records each GetRoleCredentials call. check, when set, answers
-	// them; otherwise a role is refused unless it is granted.
-	checks []*ssoapi.GetRoleCredentialsInput
-	check  func(s *stubSSO, in *ssoapi.GetRoleCredentialsInput) error
-	hang   bool // GetRoleCredentials waits for its context to end
+	// checks records each role check's ListAccountRoles call. check, when
+	// set, answers them with the roles to list or an error; otherwise they
+	// list the roles granted, as discovery's do.
+	checks []*ssoapi.ListAccountRolesInput
+	check  func(s *stubSSO, in *ssoapi.ListAccountRolesInput) ([]string, error)
+	hang   bool // the role check's listing waits for its context to end
 	// logouts records the access token of each Logout call; logoutErr answers
 	// them.
 	logouts   []string
@@ -75,42 +77,64 @@ func (s *stubSSO) Logout(_ context.Context, in *ssoapi.LogoutInput, _ ...func(*s
 	return &ssoapi.LogoutOutput{}, s.logoutErr
 }
 
-// errRoleGone is the generic API error the portal returns for an account and
-// role not assigned to the user.
-var errRoleGone = &smithy.GenericAPIError{Code: "ForbiddenException", Message: "No access"}
+// errAccountGone is an answer the portal may give a listing of an account the
+// user has lost every role in: an error the SSO API does not model, so it
+// arrives as a generic API error.
+var errAccountGone = &smithy.GenericAPIError{Code: "ForbiddenException", Message: "No access"}
 
 var errTokenRefused = &ssotypes.UnauthorizedException{Message: aws.String("Session token not found or invalid")}
 
-func (s *stubSSO) GetRoleCredentials(ctx context.Context, in *ssoapi.GetRoleCredentialsInput, _ ...func(*ssoapi.Options)) (*ssoapi.GetRoleCredentialsOutput, error) {
+// ssoClient is one client newSSOClient hands out over a stub. Discovery lists
+// the accounts before their roles and the role check lists one account's roles
+// alone, so a ListAccountRoles call on a client that has not listed accounts
+// is a role check.
+type ssoClient struct {
+	*stubSSO
+	discovering atomic.Bool
+}
+
+func (c *ssoClient) ListAccounts(ctx context.Context, in *ssoapi.ListAccountsInput, opts ...func(*ssoapi.Options)) (*ssoapi.ListAccountsOutput, error) {
+	c.discovering.Store(true)
+	return c.stubSSO.ListAccounts(ctx, in, opts...)
+}
+
+func (c *ssoClient) ListAccountRoles(ctx context.Context, in *ssoapi.ListAccountRolesInput, opts ...func(*ssoapi.Options)) (*ssoapi.ListAccountRolesOutput, error) {
+	if c.discovering.Load() {
+		return c.stubSSO.ListAccountRoles(ctx, in, opts...)
+	}
+	return c.checkRoles(ctx, in)
+}
+
+// checkRoles answers the role check's ListAccountRoles call.
+func (s *stubSSO) checkRoles(ctx context.Context, in *ssoapi.ListAccountRolesInput) (*ssoapi.ListAccountRolesOutput, error) {
 	s.tr.mu.Lock()
-	s.tr.getRole++
+	s.tr.roleChecks++
 	s.checks = append(s.checks, in)
 	s.tr.mu.Unlock()
 	if s.hang {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	var err error
+	roles := s.roles[aws.ToString(in.AccountId)]
 	if s.check != nil {
-		err = s.check(s, in)
-	} else if !slices.Contains(s.roles[aws.ToString(in.AccountId)], aws.ToString(in.RoleName)) {
-		err = errRoleGone
+		var err error
+		if roles, err = s.check(s, in); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &ssoapi.GetRoleCredentialsOutput{}, nil
+	return roleList(in.AccountId, roles), nil
 }
 
-// checkAnswers returns a check that gives errs in order, then succeeds.
-func checkAnswers(errs ...error) func(*stubSSO, *ssoapi.GetRoleCredentialsInput) error {
-	return func(*stubSSO, *ssoapi.GetRoleCredentialsInput) error {
+// checkAnswers returns a check that gives errs in order, then lists the roles
+// granted.
+func checkAnswers(errs ...error) func(*stubSSO, *ssoapi.ListAccountRolesInput) ([]string, error) {
+	return func(s *stubSSO, in *ssoapi.ListAccountRolesInput) ([]string, error) {
 		if len(errs) == 0 {
-			return nil
+			return s.roles[aws.ToString(in.AccountId)], nil
 		}
 		err := errs[0]
 		errs = errs[1:]
-		return err
+		return nil, err
 	}
 }
 
@@ -147,11 +171,16 @@ func (s *stubSSO) ListAccountRoles(_ context.Context, in *ssoapi.ListAccountRole
 	tr.mu.Lock()
 	tr.inflight[s.session]--
 	tr.mu.Unlock()
+	return roleList(in.AccountId, s.roles[aws.ToString(in.AccountId)]), nil
+}
+
+// roleList is a one-page ListAccountRoles answer listing roles in an account.
+func roleList(accountID *string, roles []string) *ssoapi.ListAccountRolesOutput {
 	var out ssoapi.ListAccountRolesOutput
-	for _, r := range s.roles[aws.ToString(in.AccountId)] {
-		out.RoleList = append(out.RoleList, ssotypes.RoleInfo{RoleName: aws.String(r), AccountId: in.AccountId})
+	for _, r := range roles {
+		out.RoleList = append(out.RoleList, ssotypes.RoleInfo{RoleName: aws.String(r), AccountId: accountID})
 	}
-	return &out, nil
+	return &out
 }
 
 // grant adds an account and its roles to the stub.
@@ -191,7 +220,7 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		tr.mu.Lock()
 		tr.clients++
 		tr.mu.Unlock()
-		return byRegion[region], nil
+		return &ssoClient{stubSSO: byRegion[region]}, nil
 	}
 	acquireToken = func(context.Context, string, string, string) (string, error) { return "token", nil }
 	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "token", sso.Cached }
@@ -723,7 +752,7 @@ func syncedAPIs(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
 	tr.mu.Lock()
-	tr.clients, tr.listAccounts, tr.listRoles, tr.getRole = 0, 0, 0, 0
+	tr.clients, tr.listAccounts, tr.listRoles, tr.roleChecks = 0, 0, 0, 0
 	tr.mu.Unlock()
 	return acmeAPI, betaAPI, tr
 }
@@ -751,9 +780,9 @@ func TestLocalReadsMakeNoDiscoveryCalls(t *testing.T) {
 	completeFilter(nil, nil, "")
 
 	// The switch and console each check their role, and that is all.
-	if tr.listAccounts+tr.listRoles != 0 || tr.getRole != 2 {
-		t.Errorf("local reads made %d ListAccounts, %d ListAccountRoles and %d GetRoleCredentials calls, want 0, 0 and 2",
-			tr.listAccounts, tr.listRoles, tr.getRole)
+	if tr.listAccounts+tr.listRoles != 0 || tr.roleChecks != 2 {
+		t.Errorf("local reads made %d ListAccounts, %d discovery ListAccountRoles and %d role-check ListAccountRoles calls, want 0, 0 and 2",
+			tr.listAccounts, tr.listRoles, tr.roleChecks)
 	}
 }
 
