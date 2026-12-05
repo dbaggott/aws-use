@@ -13,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ssoapi "github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
 	"gopkg.in/ini.v1"
@@ -623,5 +625,25 @@ func TestWithoutATerminalNothingPrompts(t *testing.T) {
 				t.Errorf("%v\n%s", err, stderr)
 			}
 		})
+	}
+}
+
+func TestTextFormQuitKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		msg   tea.KeyMsg
+		abort bool
+	}{
+		{"esc", tea.KeyMsg{Type: tea.KeyEsc}, true},
+		{"ctrl+c", tea.KeyMsg{Type: tea.KeyCtrlC}, true},
+		{"a", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}, false},
+	} {
+		value := ""
+		f := textForm("Session name", &value, "", func(string) error { return nil })
+		f.Init()
+		f.Update(tc.msg)
+		if got := f.State == huh.StateAborted; got != tc.abort {
+			t.Errorf("%s: aborted = %v, want %v", tc.name, got, tc.abort)
+		}
 	}
 }

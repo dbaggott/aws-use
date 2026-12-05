@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/match"
@@ -29,9 +31,28 @@ var Version = "dev"
 const defaultProfileTemplate = "{session}-{account}-{role}"
 
 func Execute() {
-	if err := newRoot().Execute(); err != nil {
+	err := newRoot().Execute()
+	code, report := exitStatus(err)
+	if report {
 		fmt.Fprintln(os.Stderr, "aws-use:", err)
-		os.Exit(1)
+	}
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+// exitStatus is the exit code for err, the error a command returned, and
+// whether to print err. Cancelling the picker or a prompt is the user's choice,
+// not a failure, so it exits 130, the shell's code for an interrupted command,
+// without a message.
+func exitStatus(err error) (code int, report bool) {
+	switch {
+	case err == nil:
+		return 0, false
+	case errors.Is(err, huh.ErrUserAborted), errors.Is(err, tea.ErrInterrupted):
+		return 130, false
+	default:
+		return 1, true
 	}
 }
 

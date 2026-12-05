@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/huh"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/region"
@@ -115,12 +116,20 @@ func syncStartURL(ctx context.Context, sessions []awsconfig.SSOSession, startURL
 // placeholder while it is empty, until validate accepts the trimmed answer.
 // Swapped out by tests.
 var askText = func(title, value, placeholder string, validate func(string) error) (string, error) {
-	field := huh.NewInput().Title(title).Value(&value).Placeholder(placeholder).
-		Validate(func(s string) error { return validate(strings.TrimSpace(s)) })
-	if err := huh.NewForm(huh.NewGroup(field)).WithOutput(os.Stderr).WithShowHelp(false).Run(); err != nil {
+	if err := textForm(title, &value, placeholder, validate).Run(); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(value), nil
+}
+
+// textForm is askText's form, writing the answer to value. Esc cancels it as
+// Ctrl-C does, the way Esc cancels the picker: Run returns huh.ErrUserAborted.
+func textForm(title string, value *string, placeholder string, validate func(string) error) *huh.Form {
+	field := huh.NewInput().Title(title).Value(value).Placeholder(placeholder).
+		Validate(func(s string) error { return validate(strings.TrimSpace(s)) })
+	km := huh.NewDefaultKeyMap()
+	km.Quit = key.NewBinding(key.WithKeys("ctrl+c", "esc"))
+	return huh.NewForm(huh.NewGroup(field)).WithKeyMap(km).WithOutput(os.Stderr).WithShowHelp(false)
 }
 
 func validateStartURL(s string) error {
