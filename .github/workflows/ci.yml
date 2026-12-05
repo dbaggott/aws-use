@@ -88,6 +88,16 @@ jobs:
           AWS_USE_VERSION=v0.1.6 PREFIX="$RUNNER_TEMP/pinned" sh install.sh | tee "$RUNNER_TEMP/pinned.out"
           grep -F 'Verified build provenance for aws-use_' "$RUNNER_TEMP/pinned.out"
           test "$("$RUNNER_TEMP/pinned/bin/aws-use" version)" = 0.1.6
+      # gh sends a call naming no host to GH_HOST's host; provenance must
+      # still be checked on github.com.
+      - name: GH_HOST set elsewhere still verifies on github.com
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: ghes.nonexistent.invalid
+        run: |
+          PREFIX="$RUNNER_TEMP/ghhost" sh install.sh | tee "$RUNNER_TEMP/ghhost.out"
+          grep -F 'Verified build provenance for aws-use_' "$RUNNER_TEMP/ghhost.out"
+          "$RUNNER_TEMP/ghhost/bin/aws-use" version
       # v0.1.5 predates attestation, and no tag is exempt from the check.
       - name: Unattested version fails at provenance
         env:

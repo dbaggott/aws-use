@@ -50,8 +50,10 @@ verify_provenance() {
 		;;
 	esac
 
+	# --repo takes no host, so gh would ask GH_HOST's host, which may be a
+	# GitHub Enterprise one, instead of github.com, where the release lives.
 	status=0
-	gh attestation verify "$1" --repo "$repo" \
+	GH_HOST=github.com gh attestation verify "$1" --repo "$repo" \
 		--signer-workflow "$repo/.github/workflows/release.yml" \
 		--source-ref refs/heads/main >"$tmp/provenance.log" 2>&1 || status=$?
 	case "$status" in
@@ -75,7 +77,7 @@ provenance_unverified() {
 	cat >&2 <<EOF
 Provenance not verified: $1. To check it by hand, download
 $base/$asset and run:
-  gh attestation verify $asset --repo $repo \\
+  GH_HOST=github.com gh attestation verify $asset --repo $repo \\
     --signer-workflow $repo/.github/workflows/release.yml \\
     --source-ref refs/heads/main
 EOF
