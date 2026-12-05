@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
+	"github.com/dbaggott/aws-use/internal/region"
 	"github.com/dbaggott/aws-use/internal/sso"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -28,9 +29,9 @@ there rather than listing them from AWS.
 
 With no argument every session is synced; name a session to sync only that one.
 Give an access portal's start URL to add that portal: aws-use asks for its SSO
-region and a name for its session, signs in, and writes the session to
-~/.aws/config together with its profiles. A start URL already configured syncs
-that portal's session.
+region, a default region for new profiles and a name for its session, signs
+in, and writes the session to ~/.aws/config together with its profiles. A start
+URL already configured syncs that portal's session.
 A sync adds profiles for new roles, renames them when their computed name
 changes (an account rename, or a new AWS_USE_PROFILE_TEMPLATE), and removes the
 ones for roles you no longer have. It changes only the profiles it manages
@@ -140,8 +141,13 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 	how := make([]string, len(sessions))
 	declined := make([]bool, len(sessions))
 	recorded := make([]bool, len(sessions))
+	misconfigured := make([]bool, len(sessions))
 	var remove, keptDeclined []string
 	for i, s := range sessions {
+		if failed[i] = checkDefaultRegion(s); failed[i] != nil {
+			misconfigured[i] = true
+			continue
+		}
 		tokens[i], how[i], failed[i] = signIn(ctx, s)
 		if errors.Is(failed[i], errDeclined) {
 			declined[i] = true
@@ -213,7 +219,7 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 				fmt.Fprintf(os.Stderr, "%s: %s\n", s.Name, how[i])
 			}
 			fmt.Fprintf(os.Stderr, "%s: sync failed: %v\n", s.Name, failed[i])
-			if !adding {
+			if !adding && !misconfigured[i] {
 				fmt.Fprintf(os.Stderr, "  (if this portal is gone, delete its [sso-session %s] block from %s; the next sync removes its profiles)\n", s.Name, awsconfig.Path())
 			}
 			bad = append(bad, s.Name)
@@ -230,6 +236,19 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("sync failed for %s; its profiles are unchanged", strings.Join(bad, ", "))
+	}
+	return nil
+}
+
+// checkDefaultRegion fails a session whose aws_use_default_region, hand-edited
+// in its [sso-session] block, isn't a region code, so its sync stops before
+// sign-in rather than writing that value into its profiles.
+func checkDefaultRegion(s awsconfig.SSOSession) error {
+	if s.DefaultRegion == "" {
+		return nil
+	}
+	if err := region.Validate(s.DefaultRegion); err != nil {
+		return fmt.Errorf("[sso-session %s] in %s has %s = %s: %w", s.Name, awsconfig.Path(), awsconfig.KeyDefaultRegion, s.DefaultRegion, err)
 	}
 	return nil
 }

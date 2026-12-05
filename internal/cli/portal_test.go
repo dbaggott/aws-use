@@ -72,26 +72,30 @@ func readConfig(t *testing.T) string {
 }
 
 const (
-	titleURL    = "AWS access portal start URL"
-	titleRegion = "SSO region"
-	titleName   = "Session name"
+	titleURL     = "AWS access portal start URL"
+	titleRegion  = "SSO region"
+	titleDefault = "Default region for new profiles"
+	titleName    = "Session name"
 )
 
 func TestSyncStartURLAddsThePortal(t *testing.T) {
 	writeConfig(t, "")
 	acmeAPI, _, _ := stubAWS(t)
 	acmeAPI.grant("111111111111", "acme-prod", "Admin")
-	seen := prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleName: {""}})
+	seen := prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleDefault: {"eu-west-1"}, titleName: {""}})
 
 	stderr, err := syncAll(t, "https://acme.awsapps.com/start/#/")
 	if err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
-	if got := titles(*seen); !reflect.DeepEqual(got, []string{titleRegion, titleName}) {
+	if got := titles(*seen); !reflect.DeepEqual(got, []string{titleRegion, titleDefault, titleName}) {
 		t.Errorf("prompted %q", got)
 	}
-	if (*seen)[1].value != "acme" {
-		t.Errorf("session name defaulted to %q, want acme", (*seen)[1].value)
+	if (*seen)[1].value != "us-east-1" {
+		t.Errorf("default region pre-filled with %q, want the SSO region", (*seen)[1].value)
+	}
+	if (*seen)[2].value != "acme" {
+		t.Errorf("session name defaulted to %q, want acme", (*seen)[2].value)
 	}
 
 	f, err := ini.Load(awsconfig.Path())
@@ -108,17 +112,30 @@ func TestSyncStartURLAddsThePortal(t *testing.T) {
 		t.Fatalf("session blocks %q", blocks)
 	}
 	sec := f.Section("sso-session acme")
-	want := []string{"sso_start_url", "sso_region", "sso_registration_scopes", "aws_use_synced"}
+	want := []string{"sso_start_url", "sso_region", "sso_registration_scopes", "aws_use_default_region", "aws_use_synced"}
 	if got := sec.KeyStrings(); !reflect.DeepEqual(got, want) {
 		t.Errorf("keys %q, want %q", got, want)
 	}
 	if sec.Key("sso_start_url").String() != "https://acme.awsapps.com/start" ||
 		sec.Key("sso_region").String() != "us-east-1" ||
-		sec.Key("sso_registration_scopes").String() != "sso:account:access" {
+		sec.Key("sso_registration_scopes").String() != "sso:account:access" ||
+		sec.Key("aws_use_default_region").String() != "eu-west-1" {
 		t.Errorf("block %v", sec.KeysHash())
 	}
-	if p := mustProfile(t, "acme-prod-Admin"); p.SSOSession != "acme" || !p.Managed {
+	if p := mustProfile(t, "acme-prod-Admin"); p.SSOSession != "acme" || !p.Managed || p.Region != "eu-west-1" {
 		t.Errorf("profile %+v", p)
+	}
+}
+
+func TestValidateDefaultRegion(t *testing.T) {
+	if err := validateDefaultRegion(""); err == nil || !strings.Contains(err.Error(), "region new profiles get") {
+		t.Errorf("empty answer: %v", err)
+	}
+	if err := validateDefaultRegion("US East"); err == nil {
+		t.Error("a value that isn't a region code was accepted")
+	}
+	if err := validateDefaultRegion("eu-west-1"); err != nil {
+		t.Errorf("eu-west-1: %v", err)
 	}
 }
 
@@ -150,15 +167,16 @@ func TestSyncStartURLNameTaken(t *testing.T) {
 	betaAPI.grant("333333333333", "other-prod", "Admin")
 	before := readConfig(t)
 	seen := prompts(t, map[string][]string{
-		titleRegion: {""},
-		titleName:   {"", "Acme", "other"},
+		titleRegion:  {""},
+		titleDefault: {""},
+		titleName:    {"", "Acme", "other"},
 	})
 
 	stderr, err := syncAll(t, "https://acme.portal.us-west-2.app.aws/start")
 	if err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
-	name := (*seen)[1]
+	name := (*seen)[2]
 	if name.value != "acme" || !reflect.DeepEqual(name.rejected, []string{"acme", "Acme"}) {
 		t.Errorf("name prompt %+v", name)
 	}
@@ -223,14 +241,15 @@ func TestSyncStartURLNameIsACommand(t *testing.T) {
 	_, betaAPI, _ := stubAWS(t)
 	betaAPI.grant("333333333333", "other-prod", "Admin")
 	seen := prompts(t, map[string][]string{
-		titleRegion: {""},
-		titleName:   {"LS", "other"},
+		titleRegion:  {""},
+		titleDefault: {""},
+		titleName:    {"LS", "other"},
 	})
 
 	if stderr, err := syncAll(t, "https://acme.portal.us-west-2.app.aws/start"); err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
-	if name := (*seen)[1]; !reflect.DeepEqual(name.rejected, []string{"LS"}) {
+	if name := (*seen)[2]; !reflect.DeepEqual(name.rejected, []string{"LS"}) {
 		t.Errorf("name prompt %+v", name)
 	}
 	sessions, _ := awsconfig.SSOSessions()
@@ -250,7 +269,7 @@ sso_region = us-east-1
 	if stderr, err := syncAll(t); err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}
-	prompts(t, map[string][]string{titleRegion: {"us-west-2"}, titleName: {""}})
+	prompts(t, map[string][]string{titleRegion: {"us-west-2"}, titleDefault: {""}, titleName: {""}})
 
 	stderr, err := syncAll(t, "https://beta.awsapps.com/start")
 	if err != nil {
@@ -280,13 +299,13 @@ func TestFirstUseOnboards(t *testing.T) {
 			acmeAPI, _, _ := stubAWS(t)
 			acmeAPI.grant("111111111111", "acme-prod", "Admin")
 			seen := prompts(t, map[string][]string{
-				titleURL: {"https://acme.awsapps.com/start"}, titleRegion: {"us-east-1"}, titleName: {""},
+				titleURL: {"https://acme.awsapps.com/start"}, titleRegion: {"us-east-1"}, titleDefault: {""}, titleName: {""},
 			})
 			out, stderr, err := capture(t, cmd)
 			if err != nil {
 				t.Fatalf("%v\n%s", err, stderr)
 			}
-			if got := titles(*seen); !reflect.DeepEqual(got, []string{titleURL, titleRegion, titleName}) {
+			if got := titles(*seen); !reflect.DeepEqual(got, []string{titleURL, titleRegion, titleDefault, titleName}) {
 				t.Errorf("prompted %q", got)
 			}
 			if !strings.Contains(out, map[string]string{
@@ -497,7 +516,7 @@ func TestDeclinedAddWritesNothing(t *testing.T) {
 		writeConfig(t, "# mine\n[profile mine]\nregion = us-east-1\n")
 		stubAWS(t)
 		before := readConfig(t)
-		prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleName: {""}})
+		prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleDefault: {""}, titleName: {""}})
 		asked := declineNewPortal(t)
 		stderr, err := syncAll(t, "https://acme.awsapps.com/start")
 		if err != nil {
@@ -515,7 +534,7 @@ func TestDeclinedAddWritesNothing(t *testing.T) {
 			writeConfig(t, "")
 			stubAWS(t)
 			prompts(t, map[string][]string{
-				titleURL: {"https://acme.awsapps.com/start"}, titleRegion: {"us-east-1"}, titleName: {""},
+				titleURL: {"https://acme.awsapps.com/start"}, titleRegion: {"us-east-1"}, titleDefault: {""}, titleName: {""},
 			})
 			declineNewPortal(t)
 			out, _, err := capture(t, cmd)
@@ -540,7 +559,7 @@ func TestAddCreatesTheConfigDirectory(t *testing.T) {
 	t.Setenv("AWS_CONFIG_FILE", path)
 	acmeAPI, _, _ := stubAWS(t)
 	acmeAPI.grant("111111111111", "acme-prod", "Admin")
-	prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleName: {""}})
+	prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleDefault: {""}, titleName: {""}})
 	if stderr, err := syncAll(t, "https://acme.awsapps.com/start"); err != nil {
 		t.Fatalf("sync: %v\n%s", err, stderr)
 	}

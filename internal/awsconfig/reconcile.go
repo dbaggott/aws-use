@@ -139,6 +139,7 @@ func addSessions(f *ini.File, want []SessionRoles) error {
 			{"sso_start_url", w.Session.StartURL},
 			{"sso_region", w.Session.Region},
 			{"sso_registration_scopes", "sso:account:access"},
+			{KeyDefaultRegion, w.Session.ProfileRegion()},
 		} {
 			sec.Key(kv[0]).SetValue(kv[1])
 		}
@@ -208,7 +209,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 	for _, w := range want {
 		for _, p := range w.Profiles {
 			p.SSOSession = w.Session.Name
-			p.Region = w.Session.Region
+			p.Region = w.Session.ProfileRegion()
 			p.Managed = true
 			desired = append(desired, p)
 		}
@@ -290,7 +291,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 			o.Removed = append(o.Removed, p.Name)
 			d.Added = append(d.Added, p.Name)
 		case e.AccountID != p.AccountID || e.RoleName != p.RoleName ||
-			e.Region != p.Region || e.AccountName != p.AccountName:
+			e.Region == "" || e.AccountName != p.AccountName:
 			d.Updated = append(d.Updated, p.Name)
 		}
 		writeProfile(f, p)
@@ -351,7 +352,8 @@ func moveProfile(f *ini.File, from, to string) {
 
 // writeProfile sets p's keys on its block, creating the block if needed. A key
 // already holding its value is left as it is, so an unchanged block is written
-// back byte for byte.
+// back byte for byte. region is the user's once set: it is written only on a
+// block with no region, missing or empty, as profileFrom reads it.
 func writeProfile(f *ini.File, p Profile) {
 	sec := lookup(f, profileBlock, p.Name)
 	if sec == nil {
@@ -366,7 +368,11 @@ func writeProfile(f *ini.File, p Profile) {
 		{keyManaged, "true"},
 		{keyAccountName, p.AccountName},
 	} {
-		if !sec.HasKey(kv[0]) || sec.Key(kv[0]).String() != kv[1] {
+		have := value(sec, kv[0])
+		if kv[0] == "region" && have != "" {
+			continue
+		}
+		if !sec.HasKey(kv[0]) || have != kv[1] {
 			sec.Key(kv[0]).SetValue(kv[1])
 		}
 	}

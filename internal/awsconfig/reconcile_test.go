@@ -24,6 +24,9 @@ var syncTime = time.Date(2026, 12, 4, 17, 30, 0, 0, time.FixedZone("EST", -5*360
 var acme = SSOSession{Name: "acme", Region: "us-east-1"}
 var beta = SSOSession{Name: "beta", Region: "us-west-2"}
 
+// acmeEU is acme with an aws_use_default_region.
+var acmeEU = SSOSession{Name: "acme", Region: "us-east-1", DefaultRegion: "eu-central-1"}
+
 func role(name, accountID, accountName, roleName string) Profile {
 	return Profile{Name: name, AccountID: accountID, AccountName: accountName, RoleName: roleName}
 }
@@ -118,6 +121,19 @@ func TestReconcileWritesCatalog(t *testing.T) {
 	}
 }
 
+func TestReconcileNewProfilesGetTheDefaultRegion(t *testing.T) {
+	writeConfig(t, twoSessions)
+	reconcileFile(t,
+		SessionRoles{Session: acmeEU, Profiles: []Profile{role("prod-Admin", "111111111111", "prod", "Admin")}},
+		SessionRoles{Session: beta, Profiles: []Profile{role("beta-Admin", "222222222222", "beta", "Admin")}},
+	)
+	for name, want := range map[string]string{"prod-Admin": "eu-central-1", "beta-Admin": "us-west-2"} {
+		if p, _ := ProfileInfo(name); p.Region != want {
+			t.Errorf("%s region = %q, want %q", name, p.Region, want)
+		}
+	}
+}
+
 func TestReconcileSecondSyncChangesOnlyTheStamp(t *testing.T) {
 	path := writeConfig(t, twoSessions)
 	want := SessionRoles{Session: acme, Profiles: []Profile{role("prod-Admin", "111111111111", "prod", "Admin")}}
@@ -209,17 +225,50 @@ func TestReconcileR2(t *testing.T) {
 	})
 
 	t.Run("a changed key is updated", func(t *testing.T) {
-		writeConfig(t, twoSessions+managed("prod-Admin", "acme", "111111111111", "Admin", "eu-west-1", "prod"))
+		writeConfig(t, twoSessions+managed("prod-Admin", "acme", "111111111111", "Admin", "us-east-1", "old-prod"))
 		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
 			role("prod-Admin", "111111111111", "prod", "Admin"),
 		}})
 		if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Updated, []string{"prod-Admin"}) || len(d.Added)+len(d.Removed)+len(d.Renamed) != 0 {
 			t.Errorf("diff = %+v", d)
 		}
-		if p, _ := ProfileInfo("prod-Admin"); p.Region != "us-east-1" {
-			t.Errorf("region = %q", p.Region)
+		if p, _ := ProfileInfo("prod-Admin"); p.AccountName != "prod" {
+			t.Errorf("account name = %q", p.AccountName)
 		}
 	})
+
+	t.Run("a hand-set region is kept", func(t *testing.T) {
+		block := managed("prod-Admin", "acme", "111111111111", "Admin", "eu-west-1", "prod")
+		path := writeConfig(t, twoSessions+block)
+		res := reconcileFile(t, SessionRoles{Session: acme, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		if d := diffOf(t, res, "acme"); !d.Empty() {
+			t.Errorf("a hand-set region was reported as a change: %+v", d)
+		}
+		if got, _ := os.ReadFile(path); !strings.Contains(string(got), block) {
+			t.Errorf("the block changed:\n%s", got)
+		}
+	})
+
+	for name, region := range map[string]string{"missing": "", "empty": "region =\n"} {
+		t.Run("a "+name+" region is filled in with the default", func(t *testing.T) {
+			block := "\n[profile prod-Admin]\nsso_session = acme\nsso_account_id = 111111111111\nsso_role_name = Admin\n" +
+				region + "aws_use_managed = true\naws_use_account_name = prod\n"
+			path := writeConfig(t, twoSessions+block)
+			want := SessionRoles{Session: acmeEU, Profiles: []Profile{role("prod-Admin", "111111111111", "prod", "Admin")}}
+			res := reconcileFile(t, want)
+			if d := diffOf(t, res, "acme"); !reflect.DeepEqual(d.Updated, []string{"prod-Admin"}) || len(d.Added)+len(d.Removed)+len(d.Renamed) != 0 {
+				t.Errorf("diff = %+v", d)
+			}
+			if got := loadFile(t, path).Section("profile prod-Admin").Key("region").String(); got != "eu-central-1" {
+				t.Errorf("region = %q, want the default", got)
+			}
+			if d := diffOf(t, reconcileFile(t, want), "acme"); !d.Empty() {
+				t.Errorf("the sync after the fill reported changes: %+v", d)
+			}
+		})
+	}
 
 	t.Run("a role no longer granted is deleted", func(t *testing.T) {
 		path := writeConfig(t, twoSessions+
@@ -302,11 +351,21 @@ func TestReconcileR2(t *testing.T) {
 			t.Errorf("a takeover should count as added: %+v", d)
 		}
 		p, _ := ProfileInfo("prod-Admin")
-		if !p.Managed || p.AccountName != "prod" || p.Region != "us-east-1" {
-			t.Errorf("not taken over: %+v", p)
+		if !p.Managed || p.AccountName != "prod" || p.Region != "us-west-2" {
+			t.Errorf("not taken over with its own region: %+v", p)
 		}
 		if got := loadFile(t, path).Section("profile prod-Admin").Key("output").String(); got != "json" {
 			t.Errorf("the takeover dropped the block's own keys: output = %q", got)
+		}
+	})
+
+	t.Run("a taken-over block with no region gets the default", func(t *testing.T) {
+		writeConfig(t, twoSessions+"\n[profile prod-Admin]\nsso_session = acme\nsso_account_id = 111111111111\nsso_role_name = Admin\noutput = json\n")
+		reconcileFile(t, SessionRoles{Session: acmeEU, Profiles: []Profile{
+			role("prod-Admin", "111111111111", "prod", "Admin"),
+		}})
+		if p, _ := ProfileInfo("prod-Admin"); !p.Managed || p.Region != "eu-central-1" {
+			t.Errorf("taken over = %+v", p)
 		}
 	})
 }
@@ -418,15 +477,15 @@ func TestManagedProfiles(t *testing.T) {
 
 func TestReconcileAddsASession(t *testing.T) {
 	path := writeConfig(t, "[profile mine]\nregion = us-east-1\n")
-	added := SSOSession{Name: "gamma", StartURL: "https://gamma.awsapps.com/start", Region: "eu-west-1"}
+	added := SSOSession{Name: "gamma", StartURL: "https://gamma.awsapps.com/start", Region: "eu-west-1", DefaultRegion: "ap-southeast-2"}
 	res := reconcileFile(t, SessionRoles{Session: added, Add: true, Profiles: []Profile{role("gamma-prod-Admin", "555555555555", "gamma-prod", "Admin")}})
 	if d := diffOf(t, res, "gamma"); !reflect.DeepEqual(d.Added, []string{"gamma-prod-Admin"}) {
 		t.Errorf("diff %+v", d)
 	}
 	b, _ := os.ReadFile(path)
 	want := "[profile mine]\nregion = us-east-1\n\n" +
-		"[sso-session gamma]\nsso_start_url = https://gamma.awsapps.com/start\nsso_region = eu-west-1\nsso_registration_scopes = sso:account:access\naws_use_synced = 2026-12-04T22:30:00Z\n" +
-		managed("gamma-prod-Admin", "gamma", "555555555555", "Admin", "eu-west-1", "gamma-prod")
+		"[sso-session gamma]\nsso_start_url = https://gamma.awsapps.com/start\nsso_region = eu-west-1\nsso_registration_scopes = sso:account:access\naws_use_default_region = ap-southeast-2\naws_use_synced = 2026-12-04T22:30:00Z\n" +
+		managed("gamma-prod-Admin", "gamma", "555555555555", "Admin", "ap-southeast-2", "gamma-prod")
 	if string(b) != want {
 		t.Errorf("config:\n%s\nwant:\n%s", b, want)
 	}
