@@ -79,7 +79,7 @@ func TestRank(t *testing.T) {
 		{"acme", []int{0, 1, 2, 3, 4}},
 		{"access", []int{0, 1, 2, 3, 4}},
 		{"poweruser", []int{4}},
-		// Contains matches come before abbreviations.
+		// Typed-as-is matches come before abbreviations.
 		{"stg", []int{4}},
 		{"pua", []int{4}},
 		{"nomatch", []int{}},
@@ -103,7 +103,7 @@ func TestRankOrdersByStrength(t *testing.T) {
 	if want := []int{1, 2, 3, 4, 0}; !reflect.DeepEqual(indexes(got), want) {
 		t.Errorf("order = %v, want %v", indexes(got), want)
 	}
-	tiers := []Tier{Exact, Contains, Contains, Contains, Abbreviated}
+	tiers := []Tier{Exact, WordStart, WordStart, MidWord, Abbreviated}
 	for i, r := range got {
 		if r.Tier != tiers[i] {
 			t.Errorf("result %d tier = %d, want %d", i, r.Tier, tiers[i])
@@ -132,10 +132,18 @@ func TestUnambiguous(t *testing.T) {
 		want   int
 		wantOK bool
 	}{
-		// A unique substring match is unambiguous.
+		// A unique word-start match is unambiguous.
 		{[][]string{{"acme-production"}, {"acme-staging"}}, "prod", 0, true},
-		// Two substring matches are not.
+		// So is a unique mid-word match.
+		{[][]string{{"acme-production"}, {"acme-staging"}}, "duct", 0, true},
+		// Two word-start matches are not.
 		{[][]string{{"acme-production"}, {"acme-staging"}}, "acme", 0, false},
+		// A word-start match wins over mid-word matches of the same word: "ad"
+		// starts AdministratorAccess but is only inside ReadOnlyAccess.
+		{[][]string{{"AdministratorAccess"}, {"ReadOnlyAccess"}}, "ad", 0, true},
+		{[][]string{{"dnbg-production", "AdministratorAccess"}, {"dnbg-production", "ReadOnlyAccess"}}, "pr ad", 0, true},
+		// Two mid-word matches are ambiguous.
+		{[][]string{{"ReadOnlyAccess"}, {"LoadBalancer"}}, "ad", 0, false},
 		// An exact match wins over substring matches of the same word.
 		{[][]string{{"acme-production"}, {"acme"}}, "acme", 1, true},
 		// A unique substring match wins over abbreviations of the same word.
