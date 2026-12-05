@@ -926,11 +926,26 @@ func TestUnsyncedSession(t *testing.T) {
 		t.Errorf("ls stderr doesn't name beta:\n%s", stderr)
 	}
 
-	// Filtered to the never-synced session, ls names that cause rather than
-	// reporting no match.
+	// A session word naming the never-synced session fails as the switch does.
 	out, _, err = capture(t, lsFilter("beta"))
-	if err == nil || !strings.Contains(err.Error(), "left out sessions never synced: beta") || out != "" {
+	if err == nil || err.Error() != notSynced(awsconfig.SSOSession{Name: "beta"}).Error() || out != "" {
 		t.Errorf("ls beta: %q, %v", out, err)
+	}
+	// A session word naming a synced session leaves the never-synced one out
+	// of it: no report, no failure, and no match is reported as no match.
+	out, stderr, err = capture(t, lsFilter("acme", "prod"))
+	if err != nil || !strings.Contains(out, "acme-prod (111111111111)") || strings.Contains(stderr, "beta") {
+		t.Errorf("ls acme prod: %q, %q, %v", out, stderr, err)
+	}
+	out, _, err = capture(t, lsFilter("acme", "zzz"))
+	if err == nil || err.Error() != `no account/role matches "acme zzz"` || out != "" {
+		t.Errorf("ls acme zzz: %q, %v", out, err)
+	}
+	// Without a session word, the never-synced session might have held the
+	// match, so its error wins.
+	out, _, err = capture(t, lsFilter("zzz"))
+	if err == nil || !strings.Contains(err.Error(), "left out sessions never synced: beta") || out != "" {
+		t.Errorf("ls zzz: %q, %v", out, err)
 	}
 }
 

@@ -358,6 +358,27 @@ func TestFirstUseSyncsAnUnsyncedSession(t *testing.T) {
 		})
 	}
 
+	// ls with a session word syncs that session alone.
+	for word, want := range map[string]struct{ synced, out string }{
+		"beta": {"beta:\n  added    beta-prod-Admin\n", "beta-prod (333333333333)"},
+		"acme": {"", "acme-prod (111111111111)"},
+	} {
+		t.Run("ls "+word, func(t *testing.T) {
+			unsyncedPortals(t)
+			prompts(t, map[string][]string{})
+			out, stderr, err := capture(t, lsFilter(word))
+			if err != nil {
+				t.Fatalf("%v\n%s", err, stderr)
+			}
+			if !strings.Contains(stderr, want.synced) || (want.synced == "" && strings.Contains(stderr, "beta")) {
+				t.Errorf("stderr:\n%s", stderr)
+			}
+			if !strings.Contains(out, want.out) || strings.Count(out, "\n") != 2 {
+				t.Errorf("stdout %q", out)
+			}
+		})
+	}
+
 	// Each branch of the role check, after the first-use sync, still leaves
 	// only the export on stdout, or nothing when the reopened picker is cancelled.
 	gone := func(s *stubSSO, in *ssoapi.ListAccountRolesInput) ([]string, error) {

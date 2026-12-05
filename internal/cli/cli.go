@@ -475,36 +475,45 @@ func currentFirst(roles []awsconfig.Profile) {
 // is left out too. Without a terminal it syncs nothing: a session never synced
 // is named on stderr, left out, and makes `ls` exit non-zero.
 //
-// Filter words limit the list to the rows the switch would match: a session
-// word to that session's rows, and the rest as match.Rank matches them, in
-// catalog order either way. Words leaving no row are an error, unless a
-// session was left out, whose error names the cause.
+// Filter words limit the list to the rows the switch would match, in catalog
+// order. A session word lists that session alone, which is synced first if it
+// never has been, as ensureSynced does, leaving the other sessions untouched.
+// The rest match as match.Rank matches them. Words leaving no row are an
+// error, unless a session was left out, whose rows they might have matched.
 func runLs(ctx context.Context, filter []string) error {
 	sessions, err := portals(ctx)
 	if err != nil {
 		return err
 	}
-	named, terms, byName := sessionWord(sessions, filter)
 	withSession := len(sessions) > 1
-	unsynced := neverSynced(sessions)
+	named, terms, byName := sessionWord(sessions, filter)
+	synced := map[string]bool{}
 	var failed error
-	switch {
-	case len(unsynced) == 0:
-	case interactive():
-		// The sync reports each session's outcome on stderr.
-		if sessions, failed, err = syncNeverSynced(ctx, sessions); err != nil {
+	if byName {
+		s, err := ensureSynced(ctx, named)
+		if err != nil {
 			return err
 		}
-	default:
-		for _, s := range unsynced {
-			reportNotSynced(s)
+		synced[s.Name] = true
+	} else {
+		unsynced := neverSynced(sessions)
+		switch {
+		case len(unsynced) == 0:
+		case interactive():
+			// The sync reports each session's outcome on stderr.
+			if sessions, failed, err = syncNeverSynced(ctx, sessions); err != nil {
+				return err
+			}
+		default:
+			for _, s := range unsynced {
+				reportNotSynced(s)
+			}
+			failed = fmt.Errorf("left out sessions never synced: %s", strings.Join(sessionNames(unsynced), ", "))
 		}
-		failed = fmt.Errorf("left out sessions never synced: %s", strings.Join(sessionNames(unsynced), ", "))
-	}
-	synced := map[string]bool{}
-	for _, s := range sessions {
-		if s.Synced != "" {
-			synced[s.Name] = true
+		for _, s := range sessions {
+			if s.Synced != "" {
+				synced[s.Name] = true
+			}
 		}
 	}
 
@@ -514,7 +523,7 @@ func runLs(ctx context.Context, filter []string) error {
 	}
 	var rows []awsconfig.Profile
 	for _, p := range all {
-		if synced[p.SSOSession] && (!byName || p.SSOSession == named.Name) {
+		if synced[p.SSOSession] {
 			rows = append(rows, p)
 		}
 	}
