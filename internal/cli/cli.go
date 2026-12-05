@@ -747,7 +747,7 @@ func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]str
 	if !chosen && len(sessions) > 1 {
 		for _, s := range sessions {
 			holds := func(r match.Result) bool { return roles[r.Index].SSOSession == s.Name }
-			if c, ok := completeWord(s.Name, toComplete); ok && (len(terms) == 0 || slices.ContainsFunc(results, holds)) {
+			if c, ok := completeWord(s.Name, toComplete); ok && !seen[strings.ToLower(c)] && (len(terms) == 0 || slices.ContainsFunc(results, holds)) {
 				seen[strings.ToLower(c)] = true
 				out = append(out, c)
 			}

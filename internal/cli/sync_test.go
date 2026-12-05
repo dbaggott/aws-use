@@ -695,6 +695,16 @@ func TestCompleteSessionsMixedCase(t *testing.T) {
 	}
 }
 
+func TestSessionCompletionCaseOnlyDifference(t *testing.T) {
+	writeConfig(t, mixedCaseSessions+"\n[sso-session acme]\nsso_start_url = https://a2.example/start\n")
+	if got, _ := completeSessions(-1)(nil, nil, "ac"); !reflect.DeepEqual(got, []string{"acme"}) {
+		t.Errorf("Acme and acme for ac: %q, want acme once", got)
+	}
+	if got, _ := completeFilter(nil, nil, "ac"); !reflect.DeepEqual(got, []string{"acme"}) {
+		t.Errorf("completeFilter, Acme and acme for ac: %q, want acme once", got)
+	}
+}
+
 func TestSyncArguments(t *testing.T) {
 	writeConfig(t, twoPortals)
 	acmeAPI, betaAPI, _ := stubAWS(t)

@@ -60,7 +60,7 @@ func completeSessions(max int) cobra.CompletionFunc {
 		var out []string
 		for _, s := range sessions {
 			given := slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(a, s.Name) })
-			if c, ok := completeWord(s.Name, toComplete); ok && !given {
+			if c, ok := completeWord(s.Name, toComplete); ok && !given && !slices.Contains(out, c) {
 				out = append(out, c)
 			}
 		}
