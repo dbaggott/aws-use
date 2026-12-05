@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -42,6 +43,14 @@ func ago(n int, unit string) string {
 type syncHint struct {
 	title string // follows the picker's title, after " · "
 	line  string // shown when nothing matches
+}
+
+// under is the error msg, with h's line, if any, on a second line.
+func (h syncHint) under(msg string) error {
+	if h.line != "" {
+		msg += "\n  " + h.line
+	}
+	return errors.New(msg)
 }
 
 // newSyncHint describes the sessions searched, out of configured sessions in

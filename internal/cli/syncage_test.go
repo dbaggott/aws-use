@@ -294,6 +294,34 @@ func TestLsSyncAges(t *testing.T) {
 	}
 }
 
+func TestLsNoMatchErrorCarriesTheHint(t *testing.T) {
+	threeHours := syncedAt.Add(-3 * time.Hour).Format(time.RFC3339)
+	cases := map[string]struct {
+		betaSynced string
+		filter     []string
+		want       string
+	}{
+		"every session": {threeHours, []string{"zzz"},
+			"no account/role matches \"zzz\"\n  acme last synced 12 days ago (oldest of 2); run `aws-use sync [session]` to discover new roles"},
+		"a session word": {threeHours, []string{"beta", "zzz"},
+			"no account/role matches \"beta zzz\"\n  beta last synced 3 hours ago; run `aws-use sync beta` to discover new roles"},
+		"no stamp that parses": {"garbled", []string{"beta", "zzz"},
+			`no account/role matches "beta zzz"`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			stampedPortals(t, c.betaSynced)
+			out, stderr, err := capture(t, lsFilter(c.filter...))
+			if err == nil || err.Error() != c.want {
+				t.Errorf("err %v, want %q", err, c.want)
+			}
+			if out != "" || stderr != "" {
+				t.Errorf("stdout %q, stderr %q, want neither", out, stderr)
+			}
+		})
+	}
+}
+
 func TestSyncBracketedSession(t *testing.T) {
 	writeConfig(t, twoPortals)
 	stubAWS(t)

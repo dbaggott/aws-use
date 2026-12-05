@@ -961,7 +961,7 @@ func TestUnsyncedSession(t *testing.T) {
 		t.Errorf("ls acme prod: %q, %q, %v", out, stderr, err)
 	}
 	out, _, err = capture(t, lsFilter("acme", "zzz"))
-	if err == nil || err.Error() != `no account/role matches "acme zzz"` || out != "" {
+	if want := "no account/role matches \"acme zzz\"\n  acme last synced just now; run `aws-use sync acme` to discover new roles"; err == nil || err.Error() != want || out != "" {
 		t.Errorf("ls acme zzz: %q, %v", out, err)
 	}
 	// Without a session word, the never-synced session might have held the
@@ -1038,7 +1038,7 @@ func TestLsFilter(t *testing.T) {
 	}
 
 	out, _, err := capture(t, lsFilter("acme", "zzz"))
-	if err == nil || err.Error() != `no account/role matches "acme zzz"` || out != "" {
+	if want := "no account/role matches \"acme zzz\"\n  acme last synced just now; run `aws-use sync acme` to discover new roles"; err == nil || err.Error() != want || out != "" {
 		t.Errorf("no match: %q, %v; want no stdout and the no-match error", out, err)
 	}
 }
