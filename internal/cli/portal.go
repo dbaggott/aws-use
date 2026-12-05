@@ -78,9 +78,10 @@ func ensureSynced(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSes
 }
 
 // syncStartURL syncs the session whose start URL is startURL, or else adds the
-// portal: it asks for the portal's SSO region and a name for its session, and
-// syncs the new session, which writes its [sso-session] block only with a
-// successful sync. It returns the session's name.
+// portal: it asks for the portal's SSO region, the default region for its new
+// profiles and a name for its session, and syncs the new session, which writes
+// its [sso-session] block only with a successful sync. It returns the session's
+// name.
 func syncStartURL(ctx context.Context, sessions []awsconfig.SSOSession, startURL string) (string, error) {
 	startURL, err := sso.NormalizeStartURL(startURL)
 	if err != nil {
@@ -92,10 +93,14 @@ func syncStartURL(ctx context.Context, sessions []awsconfig.SSOSession, startURL
 		}
 	}
 	if !interactive() {
-		return "", fmt.Errorf("adding the portal %s asks for its SSO region and a session name, so run `aws-use sync %s` in a terminal", startURL, startURL)
+		return "", fmt.Errorf("adding the portal %s asks for its SSO region, a default region and a session name, so run `aws-use sync %s` in a terminal", startURL, startURL)
 	}
 	u, _ := url.Parse(startURL) // NormalizeStartURL built it
 	reg, err := askText("SSO region", portalRegion(u), "us-east-1", validateRegion)
+	if err != nil {
+		return "", err
+	}
+	defaultRegion, err := askText("Default region for new profiles", reg, "us-east-1", validateDefaultRegion)
 	if err != nil {
 		return "", err
 	}
@@ -103,7 +108,7 @@ func syncStartURL(ctx context.Context, sessions []awsconfig.SSOSession, startURL
 	if err != nil {
 		return "", err
 	}
-	return name, addPortal(ctx, awsconfig.SSOSession{Name: name, StartURL: startURL, Region: reg})
+	return name, addPortal(ctx, awsconfig.SSOSession{Name: name, StartURL: startURL, Region: reg, DefaultRegion: defaultRegion})
 }
 
 // askText asks for one line of text on stderr, starting from value and showing
@@ -139,6 +144,13 @@ func portalRegion(u *url.URL) string {
 func validateRegion(s string) error {
 	if s == "" {
 		return errors.New("enter the portal's SSO region")
+	}
+	return region.Validate(s)
+}
+
+func validateDefaultRegion(s string) error {
+	if s == "" {
+		return errors.New("enter the region new profiles get")
 	}
 	return region.Validate(s)
 }

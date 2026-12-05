@@ -375,6 +375,46 @@ func TestSyncFailureLeavesTheSessionAlone(t *testing.T) {
 	}
 }
 
+func TestSyncFailsAPortalWithABadDefaultRegion(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, betaAPI, tr := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	betaAPI.grant("333333333333", "beta-prod", "Admin")
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	config := strings.Replace(readConfig(t), "sso_region = us-west-2\n", "sso_region = us-west-2\naws_use_default_region = US West\n", 1)
+	writeConfig(t, config)
+	betaAPI.grant("444444444444", "beta-dev", "Admin")
+	acmeAPI.grant("222222222222", "acme-dev", "Admin")
+	var signedIn []string
+	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
+		signedIn = append(signedIn, session)
+		return "token", sso.Cached
+	}
+	listed := tr.listAccounts
+
+	stderr, err := syncAll(t)
+	if err == nil {
+		t.Fatal("sync should fail when a portal's default region is bad")
+	}
+	if want := `beta: sync failed: [sso-session beta] in ` + awsconfig.Path() + ` has aws_use_default_region = US West: "US West" is not a region code`; !strings.Contains(stderr, want) {
+		t.Errorf("stderr lacks %q:\n%s", want, stderr)
+	}
+	if strings.Contains(stderr, "delete its [sso-session beta] block") {
+		t.Errorf("stderr says to delete the portal for a bad value:\n%s", stderr)
+	}
+	if !reflect.DeepEqual(signedIn, []string{"acme"}) || tr.listAccounts != listed+1 {
+		t.Errorf("signed in to %q, listed accounts %d times; want acme only", signedIn, tr.listAccounts-listed)
+	}
+	if _, ok := awsconfig.ProfileInfo("beta-dev-Admin"); ok {
+		t.Error("the failed portal's profiles changed")
+	}
+	if _, ok := awsconfig.ProfileInfo("acme-dev-Admin"); !ok {
+		t.Error("the other portal wasn't synced")
+	}
+}
+
 // answers stubs ask: each question gets the answer of the first prefix it
 // starts with, and every question is recorded.
 func answers(t *testing.T, byPrefix map[string]bool) *[]string {

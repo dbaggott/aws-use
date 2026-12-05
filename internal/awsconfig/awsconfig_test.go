@@ -149,3 +149,26 @@ func TestLaterBlockShadowsEarlier(t *testing.T) {
 		t.Errorf("SSOProfiles = %+v, %v", ps, err)
 	}
 }
+
+func TestSSOSessionsReadTheDefaultRegion(t *testing.T) {
+	writeConfig(t, `[sso-session a]
+sso_region = us-east-1
+aws_use_default_region = eu-west-1
+
+[sso-session b]
+sso_region = us-east-1
+aws_use_default_region =
+
+[sso-session c]
+sso_region = us-east-1
+`)
+	got, err := SSOSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"eu-west-1", "us-east-1", "us-east-1"} {
+		if r := got[i].ProfileRegion(); r != want {
+			t.Errorf("%s: ProfileRegion() = %q, want %q", got[i].Name, r, want)
+		}
+	}
+}

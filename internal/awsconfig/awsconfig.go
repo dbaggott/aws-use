@@ -24,6 +24,19 @@ type SSOSession struct {
 	// sign-in was declined, and its portal kept, before it had ever synced, as
 	// an RFC3339 UTC time, or empty. A sync that succeeds clears it.
 	Declined string
+	// DefaultRegion is the block's aws_use_default_region value, or empty when
+	// the key is missing or empty. ProfileRegion is the region it decides.
+	DefaultRegion string
+}
+
+// ProfileRegion is the region `aws-use sync` gives a profile of this session
+// that has none: the session's aws_use_default_region, or its sso_region when
+// that is unset.
+func (s SSOSession) ProfileRegion() string {
+	if s.DefaultRegion != "" {
+		return s.DefaultRegion
+	}
+	return s.Region
 }
 
 // Profile is a [profile NAME] block backed by an SSO session.
@@ -44,6 +57,9 @@ const (
 	keyAccountName = "aws_use_account_name"
 	keySynced      = "aws_use_synced"
 	keyDeclined    = "aws_use_declined"
+	// KeyDefaultRegion is the [sso-session] key holding the region new
+	// profiles of the session get.
+	KeyDefaultRegion = "aws_use_default_region"
 )
 
 // Path returns the AWS config file path, honoring AWS_CONFIG_FILE.
@@ -89,11 +105,12 @@ func SSOSessions() ([]SSOSession, error) {
 	var out []SSOSession
 	for _, b := range blocks(f, ssoSessionBlock) {
 		out = append(out, SSOSession{
-			Name:     b.name,
-			StartURL: value(b.sec, "sso_start_url"),
-			Region:   value(b.sec, "sso_region"),
-			Synced:   value(b.sec, keySynced),
-			Declined: value(b.sec, keyDeclined),
+			Name:          b.name,
+			StartURL:      value(b.sec, "sso_start_url"),
+			Region:        value(b.sec, "sso_region"),
+			Synced:        value(b.sec, keySynced),
+			Declined:      value(b.sec, keyDeclined),
+			DefaultRegion: value(b.sec, KeyDefaultRegion),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
