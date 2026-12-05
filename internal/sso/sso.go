@@ -345,11 +345,11 @@ var loginDeviceCode = func(ctx context.Context, sessionName, startURL, region st
 // code, and with openBrowser opens that URL with open as well.
 func promptDeviceCode(w io.Writer, open func(string) error, url, code string, openBrowser bool) {
 	if !openBrowser {
-		fmt.Fprintf(w, "Visit %s in a browser to sign in. Verification code: %s\n", url, code)
+		_, _ = fmt.Fprintf(w, "Visit %s in a browser to sign in. Verification code: %s\n", url, code)
 		return
 	}
-	fmt.Fprintf(w, "Opening %s\n", url)
-	fmt.Fprintf(w, "If the browser does not open, visit it manually. Verification code: %s\n", code)
+	_, _ = fmt.Fprintf(w, "Opening %s\n", url)
+	_, _ = fmt.Fprintf(w, "If the browser does not open, visit it manually. Verification code: %s\n", code)
 	_ = open(url)
 }
 
