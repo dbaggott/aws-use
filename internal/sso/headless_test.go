@@ -103,7 +103,7 @@ func TestPromptDeviceCode(t *testing.T) {
 	}
 }
 
-func TestLoginFlowOpensNoBrowserWhenHeadless(t *testing.T) {
+func TestLoginFlowOpensBrowserOnlyWhenAsked(t *testing.T) {
 	cases := []struct {
 		name        string
 		env         map[string]string
