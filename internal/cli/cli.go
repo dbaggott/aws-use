@@ -613,34 +613,77 @@ func humanDuration(d time.Duration) string {
 	}
 }
 
-// completeFilter offers SSO session names as shell completions for the filter
-// words. It reads only ~/.aws/config (no network), so completion stays instant;
-// account/role names are left to the interactive picker.
+// completeFilter offers shell completions for the filter words: the words of
+// the account and role names in the configured sessions' synced catalog, plus
+// SSO session names. It reads only ~/.aws/config (no network), so completion
+// stays instant.
 //
-// A session word narrows the list to that session, so session names are only
-// offered until one is chosen: with a single configured session there's nothing
-// to narrow, and once a prior word names a session the rest filter
-// accounts/roles within it — suggesting another session name there would be
-// nonsense (`aws-use dnbg qhcorp`).
+// A name is offered word by word ("Acme Production" as "Acme" and
+// "Production"), since the switch splits its query into words anyway and a
+// candidate holding a space does not survive bash's completion. Only the names
+// of roles matching the words already typed are offered, matched the way the
+// switch matches them, and a word already typed is not offered again.
+//
+// Session names are offered only until one is chosen, and only with more than
+// one session, the same rule sessionWord applies to a query: with a single
+// session there's nothing to narrow, and once a prior word names a session the
+// rest filter accounts/roles within it. After other words, only the sessions
+// holding a matching role are offered.
 func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	sessions, err := awsconfig.SSOSessions()
-	if err != nil || len(sessions) <= 1 {
+	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
+	var out []string
+	seen := map[string]bool{}
 	for _, a := range args {
+		seen[strings.ToLower(a)] = true
+	}
+	offer := func(word string) {
+		if c, ok := completeWord(word, toComplete); ok && !seen[strings.ToLower(c)] {
+			seen[strings.ToLower(c)] = true
+			out = append(out, c)
+		}
+	}
+	scope := sessions
+	named, terms, chosen := sessionWord(sessions, args)
+	if chosen {
+		scope = []awsconfig.SSOSession{named}
+	}
+	roles, err := catalog(sessionNames(scope)...)
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	results := match.Rank(roleFields(roles, len(sessions) > 1), strings.Join(terms, " "))
+	if !chosen && len(sessions) > 1 {
 		for _, s := range sessions {
-			if strings.EqualFold(a, s.Name) {
-				return nil, cobra.ShellCompDirectiveNoFileComp // a session is already chosen
+			holds := func(r match.Result) bool { return roles[r.Index].SSOSession == s.Name }
+			if strings.HasPrefix(s.Name, toComplete) && (len(terms) == 0 || slices.ContainsFunc(results, holds)) {
+				seen[strings.ToLower(s.Name)] = true
+				out = append(out, s.Name)
 			}
 		}
 	}
-	var out []string
-	for _, s := range sessions {
-		if strings.HasPrefix(s.Name, toComplete) {
-			out = append(out, s.Name)
+	for _, r := range results {
+		p := roles[r.Index]
+		for _, w := range append(strings.Fields(p.AccountName), strings.Fields(p.RoleName)...) {
+			offer(w)
 		}
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeWord reports whether name starts with toComplete, ignoring case, and
+// if so returns name with toComplete's own spelling of that prefix. Cobra's
+// bash script filters candidates against the typed word case-sensitively, so a
+// candidate must start with toComplete exactly; the switch ignores case, so the
+// changed case is harmless.
+func completeWord(name, toComplete string) (string, bool) {
+	n := len(toComplete)
+	if name == "" || len(name) < n || !strings.EqualFold(name[:n], toComplete) {
+		return "", false
+	}
+	return toComplete + name[n:], true
 }
 
 var slugRe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)

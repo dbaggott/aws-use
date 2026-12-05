@@ -4,12 +4,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/match"
 	"github.com/dbaggott/aws-use/internal/sso"
+	"github.com/spf13/cobra"
 )
 
 // writeConfig points AWS_CONFIG_FILE at a temp file with the given body.
@@ -37,22 +40,97 @@ func TestHumanDuration(t *testing.T) {
 	}
 }
 
-func TestCompleteFilter(t *testing.T) {
-	writeConfig(t, "[sso-session dnbg]\nsso_start_url = https://d.example/start\n\n[sso-session qhcorp]\nsso_start_url = https://q.example/start\n")
+// managedProfile renders a managed profile block the way `sync` writes one.
+func managedProfile(name, session, accountID, accountName, roleName string) string {
+	return "\n[profile " + name + "]\nsso_session = " + session +
+		"\nsso_account_id = " + accountID + "\nsso_role_name = " + roleName +
+		"\naws_use_managed = true\naws_use_account_name = " + accountName + "\n"
+}
 
-	all, _ := completeFilter(nil, nil, "")
-	if len(all) != 2 {
-		t.Fatalf("want 2 completions, got %v", all)
+const completionSessions = "[sso-session dnbg]\nsso_start_url = https://d.example/start\n\n" +
+	"[sso-session qhcorp]\nsso_start_url = https://q.example/start\n"
+
+func TestCompleteFilter(t *testing.T) {
+	writeConfig(t, completionSessions+
+		managedProfile("dnbg-Acme-Production-Admin", "dnbg", "111111111111", "Acme Production", "AdministratorAccess")+
+		managedProfile("dnbg-Acme-Production-ReadOnly", "dnbg", "111111111111", "Acme Production", "ReadOnlyAccess")+
+		managedProfile("dnbg-Acme-Staging-ReadOnly", "dnbg", "444444444444", "Acme Staging", "ReadOnlyAccess")+
+		managedProfile("qhcorp-qh-dev-Admin", "qhcorp", "222222222222", "qh-dev", "AdministratorAccess")+
+		managedProfile("qhcorp-qh-dev-Deploy", "qhcorp", "222222222222", "qh-dev", "Deployer")+
+		// left behind by a session no longer configured: not offered
+		managedProfile("old-legacy-Admin", "old", "333333333333", "legacy", "Auditor"))
+
+	cases := []struct {
+		name       string
+		args       []string
+		toComplete string
+		want       []string
+	}{
+		{"everything", nil, "", []string{"dnbg", "qhcorp", "Acme", "Production", "Staging", "AdministratorAccess", "ReadOnlyAccess", "qh-dev", "Deployer"}},
+		{"session prefix", nil, "dn", []string{"dnbg"}},
+		{"mixed-case name, lower-case prefix", nil, "ad", []string{"administratorAccess"}},
+		{"mixed-case name, upper-case prefix", nil, "RE", []string{"REadOnlyAccess"}},
+		{"first word of names containing a space", nil, "ac", []string{"acme"}},
+		{"sessions narrowed by an earlier word", []string{"deploy"}, "", []string{"qhcorp", "qh-dev", "Deployer"}},
+		{"narrowed by an earlier word", []string{"acme"}, "", []string{"dnbg", "Production", "Staging", "AdministratorAccess", "ReadOnlyAccess"}},
+		{"second word of a name containing a space", []string{"acme"}, "Pr", []string{"Production"}},
+		{"narrowed by earlier words, typed words left out", []string{"acme", "staging"}, "", []string{"dnbg", "ReadOnlyAccess"}},
+		{"after a session word, only its names", []string{"QHCORP"}, "", []string{"qh-dev", "AdministratorAccess", "Deployer"}},
+		{"after a session word and a term", []string{"dnbg", "prod"}, "a", []string{"acme", "administratorAccess"}},
+		{"no match", nil, "zz", nil},
 	}
-	pref, _ := completeFilter(nil, nil, "dn")
-	if len(pref) != 1 || pref[0] != "dnbg" {
-		t.Errorf("prefix 'dn': got %v", pref)
+	for _, c := range cases {
+		got, dir := completeFilter(nil, c.args, c.toComplete)
+		if !reflect.DeepEqual(sorted(got), sorted(c.want)) {
+			t.Errorf("%s: completeFilter(%q, %q) = %q, want %q", c.name, c.args, c.toComplete, got, c.want)
+		}
+		if dir != cobra.ShellCompDirectiveNoFileComp {
+			t.Errorf("%s: directive %v, want NoFileComp", c.name, dir)
+		}
+		for _, g := range got {
+			if !strings.HasPrefix(g, c.toComplete) {
+				t.Errorf("%s: candidate %q does not start with %q", c.name, g, c.toComplete)
+			}
+		}
 	}
-	// Once a word names a session, the list is narrowed to it — no more
-	// session completions.
-	after, _ := completeFilter(nil, []string{"dnbg"}, "")
-	if len(after) != 0 {
-		t.Errorf("session already chosen should yield no completions, got %v", after)
+}
+
+// sorted returns a sorted copy of ss, nil for none.
+func sorted(ss []string) []string {
+	if len(ss) == 0 {
+		return nil
+	}
+	return slices.Sorted(slices.Values(ss))
+}
+
+func TestCompleteFilterOneSession(t *testing.T) {
+	writeConfig(t, "[sso-session dnbg]\nsso_start_url = https://d.example/start\n"+
+		managedProfile("dnbg-Acme-Production-Admin", "dnbg", "111111111111", "Acme Production", "AdministratorAccess"))
+
+	got, _ := completeFilter(nil, nil, "")
+	if want := []string{"Acme", "Production", "AdministratorAccess"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("one session: got %q, want %q", got, want)
+	}
+}
+
+func TestCompleteWord(t *testing.T) {
+	cases := []struct {
+		name, toComplete, want string
+		ok                     bool
+	}{
+		{"Acme", "ac", "acme", true},
+		{"Acme", "AC", "ACme", true},
+		{"Acme", "Ac", "Acme", true},
+		{"Acme", "", "Acme", true},
+		{"Acme", "acmex", "", false},
+		{"Acme", "b", "", false},
+		{"", "", "", false},
+	}
+	for _, c := range cases {
+		got, ok := completeWord(c.name, c.toComplete)
+		if got != c.want || ok != c.ok {
+			t.Errorf("completeWord(%q, %q) = %q, %v, want %q, %v", c.name, c.toComplete, got, ok, c.want, c.ok)
+		}
 	}
 }
 
