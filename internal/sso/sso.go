@@ -381,27 +381,27 @@ func NewClient(region string) (Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sso.NewFromConfig(cfg, func(o *sso.Options) { o.Retryer = discoverRetryer() }), nil
+	return sso.NewFromConfig(cfg, func(o *sso.Options) { o.Retryer = ssoRetryer() }), nil
 }
 
-// discoverConcurrency bounds the ListAccountRoles calls in flight at once.
-// Throttling (TooManyRequestsException) is absorbed by discoverRetryer.
+// discoverConcurrency bounds the ListAccountRoles calls in flight at once. The
+// client's ssoRetryer retries the TooManyRequestsException this can provoke.
 const discoverConcurrency = 8
 
-// discoverMaxAttempts bounds each SSO call's attempts, enough to ride out a
+// ssoMaxAttempts bounds each SSO call's attempts, enough to ride out a
 // sustained throttle in a large org while a real outage still fails promptly.
-const discoverMaxAttempts = 10
+const ssoMaxAttempts = 10
 
-// discoverRetryer is the SSO client's retryer. Adaptive mode lowers the client's
-// send rate once it sees throttling, which suits Discover's burst of
-// ListAccountRoles calls. The retry quota is off (ratelimit.None): its token
+// ssoRetryer is the retryer of the client NewClient returns. Adaptive mode
+// lowers the client's send rate once it sees throttling, which suits Discover's
+// burst of ListAccountRoles calls. The retry quota is off (ratelimit.None): its token
 // bucket is per client and refills only on a successful retry, so a sync of a
 // large org could drain it and then fail every remaining call at once. The
 // attempt limit and the adaptive send rate still bound the retries.
-func discoverRetryer() aws.Retryer {
+func ssoRetryer() aws.Retryer {
 	return retry.NewAdaptiveMode(func(ao *retry.AdaptiveModeOptions) {
 		ao.StandardOptions = append(ao.StandardOptions, func(so *retry.StandardOptions) {
-			so.MaxAttempts = discoverMaxAttempts
+			so.MaxAttempts = ssoMaxAttempts
 			so.RateLimiter = ratelimit.None
 		})
 	})

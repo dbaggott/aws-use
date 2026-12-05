@@ -23,15 +23,15 @@ func TestNewClientRetriesAdaptively(t *testing.T) {
 	if _, ok := r.(*retry.AdaptiveMode); !ok {
 		t.Fatalf("retryer is %T, want *retry.AdaptiveMode", r)
 	}
-	if got := r.MaxAttempts(); got != discoverMaxAttempts {
-		t.Errorf("MaxAttempts() = %d, want %d", got, discoverMaxAttempts)
+	if got := r.MaxAttempts(); got != ssoMaxAttempts {
+		t.Errorf("MaxAttempts() = %d, want %d", got, ssoMaxAttempts)
 	}
 }
 
 // The default retry quota (500 tokens, 5 per throttled retry, refunded only on
 // success) would refuse a retry after 100 failed throttled ones.
-func TestDiscoverRetryerHasNoRetryQuota(t *testing.T) {
-	r := discoverRetryer()
+func TestSSORetryerHasNoRetryQuota(t *testing.T) {
+	r := ssoRetryer()
 	throttled := &ssotypes.TooManyRequestsException{Message: aws.String("Rate exceeded")}
 	for i := range 1000 {
 		if _, err := r.GetRetryToken(context.Background(), throttled); err != nil {
