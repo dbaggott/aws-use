@@ -396,10 +396,10 @@ const ssoMaxAttempts = 10
 
 // ssoRetryer is the retryer of the client NewClient returns. Adaptive mode
 // lowers the client's send rate once it sees throttling, which suits Discover's
-// burst of ListAccountRoles calls. The retry quota is off (ratelimit.None): its token
-// bucket is per client, and sustained throttling drains it faster than
-// successful calls refill it, after which every remaining call fails at once. The
-// attempt limit and the adaptive send rate still bound the retries.
+// burst of ListAccountRoles calls. The retry quota is off (ratelimit.None): its
+// token bucket is per client, and sustained throttling drains it faster than
+// successful calls refill it, after which every remaining call fails at once.
+// The attempt limit and the adaptive send rate still bound the retries.
 func ssoRetryer() aws.Retryer {
 	return retry.NewAdaptiveMode(func(ao *retry.AdaptiveModeOptions) {
 		ao.StandardOptions = append(ao.StandardOptions, func(so *retry.StandardOptions) {
