@@ -118,7 +118,7 @@ make install     # install the checkout's build to ~/.local/bin; or PREFIX=/usr/
 **Verifying by hand.** Check an archive's build provenance:
 
 ```sh
-gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use \
+GH_HOST=github.com gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use \
   --signer-workflow dbaggott/aws-use/.github/workflows/release.yml \
   --source-ref refs/heads/main
 ```
@@ -126,8 +126,8 @@ gh attestation verify aws-use_darwin_arm64.tar.gz --repo dbaggott/aws-use \
 For releases from `v0.1.7` on, also check the release itself and an archive against it:
 
 ```sh
-gh release verify v0.1.7 -R dbaggott/aws-use
-gh release verify-asset v0.1.7 aws-use_darwin_arm64.tar.gz -R dbaggott/aws-use
+GH_HOST=github.com gh release verify v0.1.7 -R dbaggott/aws-use
+GH_HOST=github.com gh release verify-asset v0.1.7 aws-use_darwin_arm64.tar.gz -R dbaggott/aws-use
 ```
 
 **Reporting a vulnerability.** Report it privately through [GitHub's vulnerability reporting](https://github.com/dbaggott/aws-use/security/advisories/new), not in a public issue.

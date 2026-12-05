@@ -50,19 +50,27 @@ verify_provenance() {
 		;;
 	esac
 
+	# --repo takes no host, so gh would ask GH_HOST's host, which may be a
+	# GitHub Enterprise one, instead of github.com, where the release lives.
+	# With GH_HOST set, gh skips its own login check and would verify without
+	# a token, under the unauthenticated rate limit, so check the login here.
+	if ! GH_HOST=github.com gh auth token >/dev/null 2>&1; then
+		provenance_unverified "gh is not logged in to github.com"
+		return
+	fi
 	status=0
-	gh attestation verify "$1" --repo "$repo" \
+	GH_HOST=github.com gh attestation verify "$1" --repo "$repo" \
 		--signer-workflow "$repo/.github/workflows/release.yml" \
 		--source-ref refs/heads/main >"$tmp/provenance.log" 2>&1 || status=$?
 	case "$status" in
 	0) echo "Verified build provenance for $asset ($tag)." ;;
-	4) provenance_unverified "gh is not logged in" ;;
+	4) provenance_unverified "gh is not logged in to github.com" ;;
 	*)
 		# A rejected token (HTTP 401) can't be caused by an attacker short of
 		# breaking TLS, so it warns like not being logged in. Every other
 		# failure, rate limits and outages included, stops the install.
 		if grep -q '^Error: HTTP 401' "$tmp/provenance.log"; then
-			provenance_unverified "gh's token was rejected (HTTP 401); check GH_TOKEN, GITHUB_TOKEN or gh auth status"
+			provenance_unverified "gh's token was rejected (HTTP 401); check GH_TOKEN, GITHUB_TOKEN or gh auth status --hostname github.com"
 			return
 		fi
 		cat "$tmp/provenance.log" >&2
@@ -75,7 +83,7 @@ provenance_unverified() {
 	cat >&2 <<EOF
 Provenance not verified: $1. To check it by hand, download
 $base/$asset and run:
-  gh attestation verify $asset --repo $repo \\
+  GH_HOST=github.com gh attestation verify $asset --repo $repo \\
     --signer-workflow $repo/.github/workflows/release.yml \\
     --source-ref refs/heads/main
 EOF

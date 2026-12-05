@@ -88,6 +88,16 @@ jobs:
           AWS_USE_VERSION=v0.1.6 PREFIX="$RUNNER_TEMP/pinned" sh install.sh | tee "$RUNNER_TEMP/pinned.out"
           grep -F 'Verified build provenance for aws-use_' "$RUNNER_TEMP/pinned.out"
           test "$("$RUNNER_TEMP/pinned/bin/aws-use" version)" = 0.1.6
+      # gh sends a call naming no host to GH_HOST's host; provenance must
+      # still be checked on github.com.
+      - name: GH_HOST set elsewhere still verifies on github.com
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: ghes.nonexistent.invalid
+        run: |
+          PREFIX="$RUNNER_TEMP/ghhost" sh install.sh | tee "$RUNNER_TEMP/ghhost.out"
+          grep -F 'Verified build provenance for aws-use_' "$RUNNER_TEMP/ghhost.out"
+          "$RUNNER_TEMP/ghhost/bin/aws-use" version
       # v0.1.5 predates attestation, and no tag is exempt from the check.
       - name: Unattested version fails at provenance
         env:
@@ -120,6 +130,15 @@ jobs:
           PREFIX="$RUNNER_TEMP/noauth" sh install.sh 2>&1 | tee "$RUNNER_TEMP/noauth.out"
           grep -F 'Provenance not verified: gh is not logged in' "$RUNNER_TEMP/noauth.out"
           "$RUNNER_TEMP/noauth/bin/aws-use" version
+      # gh skips its own login check when GH_HOST is set, so install.sh's
+      # check is what keeps this a warning.
+      - name: GH_HOST set without a github.com login warns and installs
+        env:
+          GH_HOST: ghes.nonexistent.invalid
+        run: |
+          PREFIX="$RUNNER_TEMP/ghhost-noauth" sh install.sh 2>&1 | tee "$RUNNER_TEMP/ghhost-noauth.out"
+          grep -F 'Provenance not verified: gh is not logged in to github.com' "$RUNNER_TEMP/ghhost-noauth.out"
+          "$RUNNER_TEMP/ghhost-noauth/bin/aws-use" version
       # An invalid token makes gh exit 1 with HTTP 401, which warns rather
       # than blocking the install.
       - name: gh token rejected warns and installs
