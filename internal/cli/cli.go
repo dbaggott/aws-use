@@ -60,7 +60,7 @@ func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "aws-use [filter...]",
 		Short: "Switch your shell's AWS account/role",
-		Long: `Switch your shell to any AWS account/role, from any of your SSO sessions.
+		Long: `Switch your shell to any AWS account/role, from any of your SSO logins.
 
 With no arguments, aws-use opens a picker listing every account/role you can
 assume. Filter words fuzzy-match account names, IDs, roles and session names
