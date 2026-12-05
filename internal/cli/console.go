@@ -30,7 +30,10 @@ func newConsoleCmd() *cobra.Command {
 
 With no filter words, opens the console for your active AWS_PROFILE. Filter
 words pick a different account/role the way switching does, without changing
-your shell. The link is printed before the browser opens.`,
+your shell. The link is printed before the browser opens.
+
+Not every role can be used in the console, and AWS doesn't say which in
+advance: a role without console access fails at the portal, after you land.`,
 		Example: `  aws-use console               open the console for the active account/role
   aws-use console prod          open the console for the "prod" account instead
   aws-use console --region us-west-2

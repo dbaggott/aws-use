@@ -69,13 +69,15 @@ and switch straight away when they pick out one account/role.
 
 aws-use sets AWS_PROFILE to a standard SSO profile, so the AWS CLI, SDKs and
 Terraform just work. "aws-use sync" writes those profiles to ~/.aws/config;
-the first run asks for your AWS access portal's start URL.
+run it again when your access changes. With no portal set up yet, aws-use
+first asks for your AWS access portal's start URL.
 
-Requires the shell hook in your ~/.zshrc or ~/.bashrc (it also adds "au" as
-a short alias):
-  eval "$(aws-use shellenv)"`,
+Requires the shell hook in your ~/.zshrc or ~/.bashrc:
+  eval "$(aws-use shellenv)"
+It also makes "au" an alias for aws-use unless "au" is taken;
+"aws-use shellenv --no-alias" leaves it out.`,
 		Example: `  aws-use                 pick an account/role interactively
-  aws-use prod admin      switch to the admin role on the prod account
+  aws-use prod admin      jump to the admin role on the account matching "prod"
   aws-use acme prod       match "prod" within the acme session only
   aws-use ls prod         list the accounts/roles matching "prod"
   aws-use console         open the AWS console for the active account/role`,

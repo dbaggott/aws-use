@@ -26,8 +26,10 @@ func newSyncCmd() *cobra.Command {
 ~/.aws/config profile for each. Run it again when your access changes.
 
 With no argument, every session is synced; name a session to sync only that
-one, or give an access portal's start URL to add a new portal. Only profiles
-sync manages (aws_use_managed = true) are changed.`,
+one, or give an access portal's start URL to add that portal (or sync it, if
+it is already set up). Sync changes only the profiles it manages (marked
+aws_use_managed = true), plus any profile you wrote whose name is exactly the
+one it computes for a role, which it then takes over.`,
 		Example: `  aws-use sync            sync every session
   aws-use sync acme       sync only the acme session
   aws-use sync https://acme.awsapps.com/start
