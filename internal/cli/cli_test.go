@@ -54,7 +54,9 @@ func TestCompleteFilter(t *testing.T) {
 		managedProfile("dnbg-Acme-Production-Admin", "dnbg", "111111111111", "Acme Production", "AdministratorAccess")+
 		managedProfile("dnbg-Acme-Production-ReadOnly", "dnbg", "111111111111", "Acme Production", "ReadOnlyAccess")+
 		managedProfile("qhcorp-qh-dev-Admin", "qhcorp", "222222222222", "qh-dev", "AdministratorAccess")+
-		managedProfile("qhcorp-qh-dev-Deploy", "qhcorp", "222222222222", "qh-dev", "Deployer"))
+		managedProfile("qhcorp-qh-dev-Deploy", "qhcorp", "222222222222", "qh-dev", "Deployer")+
+		// left behind by a session no longer configured: not offered
+		managedProfile("old-legacy-Admin", "old", "333333333333", "legacy", "Auditor"))
 
 	cases := []struct {
 		name       string

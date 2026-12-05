@@ -614,7 +614,8 @@ func humanDuration(d time.Duration) string {
 }
 
 // completeFilter offers shell completions for the filter words: the account
-// and role names of the synced catalog, plus SSO session names. It reads only
+// and role names of the configured sessions' synced catalog, plus SSO session
+// names. It reads only
 // ~/.aws/config (no network), so completion stays instant.
 //
 // Session names are offered only until one is chosen, and only with more than
@@ -629,9 +630,9 @@ func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]str
 	}
 	var out []string
 	seen := map[string]bool{}
-	inScope := func(string) bool { return true }
+	scope := sessions
 	if named, _, ok := sessionWord(sessions, args); ok {
-		inScope = func(session string) bool { return session == named.Name }
+		scope = []awsconfig.SSOSession{named}
 	} else if len(sessions) > 1 {
 		for _, s := range sessions {
 			if strings.HasPrefix(s.Name, toComplete) {
@@ -640,14 +641,11 @@ func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]str
 			}
 		}
 	}
-	profiles, err := awsconfig.ManagedProfiles()
+	roles, err := catalog(sessionNames(scope)...)
 	if err != nil {
 		return out, cobra.ShellCompDirectiveNoFileComp
 	}
-	for _, p := range profiles {
-		if !inScope(p.SSOSession) {
-			continue
-		}
+	for _, p := range roles {
 		for _, name := range []string{p.AccountName, p.RoleName} {
 			if c, ok := completeWord(name, toComplete); ok && !seen[c] {
 				seen[c] = true
