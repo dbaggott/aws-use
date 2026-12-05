@@ -1,7 +1,7 @@
 // Package sso handles AWS IAM Identity Center: reusing/writing the CLI-compatible
-// token cache, logging in (authorization-code + PKCE, with a device-code
-// fallback), refreshing tokens, and discovering the accounts and roles a session
-// can assume.
+// token cache, logging in (authorization-code + PKCE, or a device code on a
+// remote or headless machine), refreshing tokens, and discovering the accounts
+// and roles a session can assume.
 package sso
 
 import (
@@ -14,11 +14,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -209,8 +211,10 @@ func SilentToken(ctx context.Context, sessionName, startURL, region string) (str
 }
 
 // Login signs in interactively. It uses the authorization-code + PKCE flow (a
-// local browser + 127.0.0.1 callback) by default; set AWS_USE_DEVICE_AUTH to use
-// the device-authorization flow instead, which suits headless/remote shells.
+// local browser + 127.0.0.1 callback), or the device-authorization flow on a
+// remote or headless machine, where that callback is out of the browser's
+// reach. AWS_USE_DEVICE_AUTH overrides the choice: 0 or false forces the
+// browser flow, and any other non-empty value forces the device code.
 func Login(ctx context.Context, sessionName, startURL, region string) (string, error) {
 	// The browser comes up over the terminal, so say which portal it is for,
 	// and why, before it does.
@@ -220,13 +224,43 @@ func Login(ctx context.Context, sessionName, startURL, region string) (string, e
 
 // loginFlow runs the interactive sign-in Login announces. Swapped out by tests.
 var loginFlow = func(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	if os.Getenv("AWS_USE_DEVICE_AUTH") != "" {
-		return loginDeviceCode(ctx, sessionName, startURL, region)
+	if device, detected := useDeviceCode(os.Getenv, runtime.GOOS, os.Stderr); device {
+		return loginDeviceCode(ctx, sessionName, startURL, region, !detected)
 	}
 	return loginPKCE(ctx, sessionName, startURL, region)
 }
 
-func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) (string, error) {
+// useDeviceCode is whether to sign in with a device code, and whether the
+// headless check rather than AWS_USE_DEVICE_AUTH decided it. AWS_USE_DEVICE_AUTH
+// decides when set; otherwise a headless session does, and then a line on
+// stderr says so, since the user did not ask for the change of flow.
+func useDeviceCode(getenv func(string) string, goos string, stderr io.Writer) (device, detected bool) {
+	if v := getenv("AWS_USE_DEVICE_AUTH"); v != "" {
+		return v != "0" && v != "false", false
+	}
+	if !isHeadless(getenv, goos) {
+		return false, false
+	}
+	_, _ = fmt.Fprintln(stderr, "remote or headless session detected, using device-code sign-in (set AWS_USE_DEVICE_AUTH=0 to use the browser)")
+	return true, true
+}
+
+// isHeadless is whether a browser opened here is likely out of the user's
+// reach: an SSH session, or Linux with no display server. macOS and Windows
+// have no DISPLAY to check.
+func isHeadless(getenv func(string) string, goos string) bool {
+	for _, v := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		if getenv(v) != "" {
+			return true
+		}
+	}
+	return goos == "linux" && getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == ""
+}
+
+// loginDeviceCode signs in with a device code. With openBrowser false it only
+// prints the URL: on a headless machine a browser would open where the user
+// can't see it, or as a text browser over the terminal.
+func loginDeviceCode(ctx context.Context, sessionName, startURL, region string, openBrowser bool) (string, error) {
 	cfg, err := clientConfig(region)
 	if err != nil {
 		return "", err
@@ -253,10 +287,15 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 	}
 
 	url := aws.ToString(auth.VerificationUriComplete)
-	fmt.Fprintf(os.Stderr, "Opening %s\n", url)
-	fmt.Fprintf(os.Stderr, "If the browser does not open, visit it manually. Verification code: %s\n",
-		aws.ToString(auth.UserCode))
-	_ = browser.Open(url)
+	if openBrowser {
+		fmt.Fprintf(os.Stderr, "Opening %s\n", url)
+		fmt.Fprintf(os.Stderr, "If the browser does not open, visit it manually. Verification code: %s\n",
+			aws.ToString(auth.UserCode))
+		_ = browser.Open(url)
+	} else {
+		fmt.Fprintf(os.Stderr, "Visit %s in a browser to sign in. Verification code: %s\n",
+			url, aws.ToString(auth.UserCode))
+	}
 
 	interval := time.Duration(auth.Interval) * time.Second
 	if interval <= 0 {

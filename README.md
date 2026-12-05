@@ -78,7 +78,7 @@ aws-use console --print                                 # print the link instead
 | Environment variable | Effect |
 | :--- | :--- |
 | `AWS_USE_PROFILE_TEMPLATE` | Name for generated profiles. Default `{session}-{account}-{role}`; tokens `{session}`, `{account}`, `{role}`. Takes effect at the next `aws-use sync`, which renames the profiles. A template without `{session}` can give two sessions' roles the same name: the session already holding a name keeps it, and `sync` warns about the role it skips. Profiles earlier versions wrote under the old default, `{account}-{role}`, are left as they are for you to delete. |
-| `AWS_USE_DEVICE_AUTH` | Log in with a device code instead of a local browser, for headless or remote shells. |
+| `AWS_USE_DEVICE_AUTH` | How to sign in. Unset, aws-use signs in with a device code on a remote or headless machine (an SSH session, or Linux with no `DISPLAY` or `WAYLAND_DISPLAY`), where the browser can't reach the local sign-in callback, and with a local browser otherwise. `0` or `false` always uses the local browser, for example when your SSH session forwards ports; any other value always uses a device code. |
 | `XDG_STATE_HOME` | Where aws-use keeps the history of the roles you switch to and open the console for, which puts your most-used roles first in the picker after the active one: `$XDG_STATE_HOME/aws-use/usage.json`, or `~/.local/state/aws-use/usage.json` when it's unset, on every platform. Roles unused for 90 days drop out of it. Deleting the file resets the order. |
 
 <details>
