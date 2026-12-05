@@ -116,10 +116,21 @@ func syncStartURL(ctx context.Context, sessions []awsconfig.SSOSession, startURL
 // placeholder while it is empty, until validate accepts the trimmed answer.
 // Swapped out by tests.
 var askText = func(title, value, placeholder string, validate func(string) error) (string, error) {
-	if err := textForm(title, &value, placeholder, validate).Run(); err != nil {
+	return runTextForm(textForm(title, &value, placeholder, validate), &value)
+}
+
+// runTextForm runs form, a textForm writing to value, and returns the trimmed
+// answer once it is submitted.
+func runTextForm(form *huh.Form, value *string) (string, error) {
+	if err := form.Run(); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(value), nil
+	if form.State != huh.StateCompleted {
+		// bubbletea quit without a submit, on SIGTERM: not the user's cancel,
+		// and the value is still the prefilled one.
+		return "", errors.New("prompt: terminated")
+	}
+	return strings.TrimSpace(*value), nil
 }
 
 // textForm is askText's form, writing the answer to value. Esc cancels it as
