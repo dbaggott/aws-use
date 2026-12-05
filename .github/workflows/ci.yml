@@ -130,6 +130,15 @@ jobs:
           PREFIX="$RUNNER_TEMP/noauth" sh install.sh 2>&1 | tee "$RUNNER_TEMP/noauth.out"
           grep -F 'Provenance not verified: gh is not logged in' "$RUNNER_TEMP/noauth.out"
           "$RUNNER_TEMP/noauth/bin/aws-use" version
+      # gh skips its own login check when GH_HOST is set, so install.sh's
+      # check is what keeps this a warning.
+      - name: GH_HOST set without a github.com login warns and installs
+        env:
+          GH_HOST: ghes.nonexistent.invalid
+        run: |
+          PREFIX="$RUNNER_TEMP/ghhost-noauth" sh install.sh 2>&1 | tee "$RUNNER_TEMP/ghhost-noauth.out"
+          grep -F 'Provenance not verified: gh is not logged in to github.com' "$RUNNER_TEMP/ghhost-noauth.out"
+          "$RUNNER_TEMP/ghhost-noauth/bin/aws-use" version
       # An invalid token makes gh exit 1 with HTTP 401, which warns rather
       # than blocking the install.
       - name: gh token rejected warns and installs
