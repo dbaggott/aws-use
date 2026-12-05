@@ -120,7 +120,12 @@ func TestSilentToken(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			oidc := c.oidc
 			clock, _ := fakeAWS(t, &oidc, nil)
-			refreshTimeout, expiredRefreshTimeout = 20*time.Millisecond, 20*time.Millisecond
+			// The deadline this case's path doesn't use is an hour, so a path
+			// that took the wrong one hangs instead of passing.
+			refreshTimeout, expiredRefreshTimeout = 20*time.Millisecond, time.Hour
+			if c.left < expiryBuffer {
+				refreshTimeout, expiredRefreshTimeout = time.Hour, 20*time.Millisecond
+			}
 			cacheToken(t, clock, c.left, c.edit)
 
 			tok, src := SilentToken(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1")
