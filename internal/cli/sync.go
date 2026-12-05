@@ -23,22 +23,15 @@ func newSyncCmd() *cobra.Command {
 		Use:   "sync [session|start-url]",
 		Short: "Refresh the catalog of accounts/roles from AWS",
 		Long: `Discover every account/role your SSO sessions can assume and write a
-~/.aws/config profile for each, so switching, "ls" and "current" find them
-there rather than listing them from AWS.
+~/.aws/config profile for each.
 
-With no argument every session is synced; name a session to sync only that one.
-Give an access portal's start URL to add that portal: aws-use asks for its SSO
-region, a default region for new profiles and a name for its session, signs
-in, and writes the session to ~/.aws/config together with its profiles. A start
-URL already configured syncs that portal's session.
-A sync adds profiles for new roles, renames them when their computed name
-changes (an account rename, or a new AWS_USE_PROFILE_TEMPLATE), and removes the
-ones for roles you no longer have. It changes only the profiles it manages
-(marked aws_use_managed = true), and logs in when a session needs it. A
-profile you wrote yourself is left alone, unless it has exactly the name sync
-computes for a role: then sync sets its SSO keys and manages it from then on.`,
+With no argument, every session is synced; name a session to sync only that
+one, or give an access portal's start URL to add that portal. Sync changes
+only the profiles it manages (marked aws_use_managed = true), plus any profile
+you wrote whose name is exactly the one it computes for a role, which it then
+takes over.`,
 		Example: `  aws-use sync            sync every session
-  aws-use sync dnbg       sync only the dnbg session
+  aws-use sync acme       sync only the acme session
   aws-use sync https://acme.awsapps.com/start
                           add the acme portal`,
 		GroupID:           "core",

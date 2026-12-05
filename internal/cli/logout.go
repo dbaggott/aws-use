@@ -21,16 +21,13 @@ func newLogoutCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout [session...]",
 		Short: "Sign out of your SSO sessions",
-		Long: `Sign out of every SSO session, or only the sessions you name. For each, aws-use
-ends the session on AWS, then deletes its cached token and the role credentials
-the AWS CLI cached for its profiles, as "aws sso logout" does.
+		Long: `Sign out of every SSO session, or only the sessions you name, and delete
+their cached tokens and role credentials, as "aws sso logout" does.
 
-Credentials a program already holds stay valid on AWS until they expire: AWS
-can't revoke them. The browser's portal sign-in, which "console" uses, is
-separate; sign out of it in the browser. AWS_PROFILE is left as it is, and the
-next switch signs you in again.`,
+Credentials a program already holds stay valid until they expire, and the
+browser's portal sign-in (used by "console") is separate.`,
 		Example: `  aws-use logout          sign out of every session
-  aws-use logout dnbg     sign out of the dnbg session only`,
+  aws-use logout acme     sign out of the acme session only`,
 		GroupID:           "core",
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeSessions(-1),
