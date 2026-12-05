@@ -711,8 +711,7 @@ func humanDuration(d time.Duration) string {
 // candidate holding a space does not survive bash's completion. Only the names
 // of roles matching the words already typed are offered, matched the way the
 // switch matches them, and a word already typed is not offered again. Every
-// word, session names included, matches the typed prefix ignoring case
-// (completeWord).
+// word matches the typed prefix ignoring case (completeWord).
 //
 // Session names are offered only until one is chosen, and only with more than
 // one session, the same rule sessionWord applies to a query: with a single
@@ -767,8 +766,7 @@ func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]str
 // if so returns name with toComplete's own spelling of that prefix. Cobra's
 // bash script filters candidates against the typed word case-sensitively, so a
 // candidate must start with toComplete exactly; every command reading these
-// words (the switch, sync, logout) ignores case, so the changed case is
-// harmless.
+// words ignores case, so the changed case is harmless.
 func completeWord(name, toComplete string) (string, bool) {
 	n := len(toComplete)
 	if name == "" || len(name) < n || !strings.EqualFold(name[:n], toComplete) {
