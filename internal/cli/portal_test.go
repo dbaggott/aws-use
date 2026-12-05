@@ -652,6 +652,16 @@ func TestTextFormQuitKeys(t *testing.T) {
 	}
 }
 
+func TestTextFormAccessibleSubmit(t *testing.T) {
+	t.Setenv("TERM", "dumb")
+	value := "a"
+	form := textForm("Session name", &value, "", func(string) error { return nil }).
+		WithInput(strings.NewReader("acme\n")).WithOutput(io.Discard)
+	if got, err := runTextForm(form, &value); got != "acme" || err != nil {
+		t.Errorf("runTextForm() = %q, %v; want the answer", got, err)
+	}
+}
+
 // testTextForm is a textForm writing to value that reads input. With quit,
 // bubbletea quits at the first key without a submit, as it does on SIGTERM.
 func testTextForm(value *string, input string, quit bool) *huh.Form {
