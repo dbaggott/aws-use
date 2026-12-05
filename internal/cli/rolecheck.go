@@ -73,7 +73,7 @@ func checkRole(ctx context.Context, s awsconfig.SSOSession, block awsconfig.Prof
 // session's refreshed catalog, matching as the list the role was picked from
 // did, and saying how fresh the catalog now is. A failed re-sync fails, and so
 // does one that leaves the role in the catalog, rather than offer the role
-// again.
+// again, and so, without a terminal to pick on, does any re-sync.
 func repickGone(ctx context.Context, s awsconfig.SSOSession, gone awsconfig.Profile, search string) (awsconfig.Profile, error) {
 	fmt.Fprintf(os.Stderr, "aws-use: %s in %s is no longer assigned to you; re-syncing %s\n",
 		gone.RoleName, accountCell(gone.AccountName, gone.AccountID), s.Name)
@@ -92,6 +92,10 @@ func repickGone(ctx context.Context, s awsconfig.SSOSession, gone awsconfig.Prof
 	}
 	if len(roles) == 0 {
 		return awsconfig.Profile{}, fmt.Errorf("no account/role left in %s after the re-sync", s.Name)
+	}
+	if !interactive() {
+		return awsconfig.Profile{}, fmt.Errorf("%s in %s is no longer assigned to you; run aws-use in a terminal to pick another",
+			gone.RoleName, accountCell(gone.AccountName, gone.AccountID))
 	}
 	sessions, err := awsconfig.SSOSessions()
 	if err != nil {

@@ -255,6 +255,7 @@ func ageStamps(t *testing.T) {
 
 func TestGoneRoleRepickHintIsFresh(t *testing.T) {
 	acmeAPI, _, _ := syncedAPIs(t)
+	interactive = func() bool { return true }
 	ageStamps(t)
 	acmeAPI.revoke("111111111111", "ReadOnly")
 	seen := stubPicker(t, "acme-prod-Admin")
