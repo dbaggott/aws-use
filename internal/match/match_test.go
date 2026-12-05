@@ -18,6 +18,8 @@ func TestMatchWord(t *testing.T) {
 		{"prod", "acme-production", wordStart},
 		{"9012", "123456789012", substring},
 		{"duct", "acme-production", substring},
+		{"-prod", "acme-production", wordStart},
+		{"-duct", "acme-production", noMatch},
 		{"prd", "production", abbreviation},
 		{"mgmt", "dnbg-management", abbreviation},
 		{"roa", "ReadOnlyAccess", abbreviation},
@@ -142,11 +144,13 @@ func TestUnambiguous(t *testing.T) {
 		// starts AdministratorAccess but is only inside ReadOnlyAccess.
 		{[][]string{{"AdministratorAccess"}, {"ReadOnlyAccess"}}, "ad", 0, true},
 		{[][]string{{"dnbg-production", "AdministratorAccess"}, {"dnbg-production", "ReadOnlyAccess"}}, "pr ad", 0, true},
+		// An exact match wins over mid-word matches of the same word.
+		{[][]string{{"ReadOnlyAccess"}, {"ad"}}, "ad", 1, true},
 		// Two mid-word matches are ambiguous.
 		{[][]string{{"ReadOnlyAccess"}, {"LoadBalancer"}}, "ad", 0, false},
-		// An exact match wins over substring matches of the same word.
+		// An exact match wins over word-start matches of the same word.
 		{[][]string{{"acme-production"}, {"acme"}}, "acme", 1, true},
-		// A unique substring match wins over abbreviations of the same word.
+		// A unique word-start match wins over abbreviations of the same word.
 		{[][]string{{"platform-reporting-ops-dev"}, {"acme-production"}}, "prod", 1, true},
 		// An abbreviation alone is never unambiguous: the user confirms it.
 		{[][]string{{"acme-production"}, {"acme-staging"}}, "prd", 0, false},

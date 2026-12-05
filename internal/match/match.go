@@ -19,6 +19,7 @@
 package match
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"unicode"
@@ -70,8 +71,10 @@ func (k kind) tier() Tier {
 		return WordStart
 	case substring:
 		return MidWord
-	default:
+	case abbreviation:
 		return Abbreviated
+	default:
+		panic(fmt.Sprintf("match: no tier for kind %d", k))
 	}
 }
 
@@ -144,7 +147,8 @@ func matchWord(word, field string) kind {
 			return exact
 		case i == 0:
 			best = max(best, prefix)
-		case starts[i]:
+		case starts[i], !isAlnum(f[i]) && i+1 < len(f) && starts[i+1]:
+			// A word that begins with a separator ("-prod") typed the boundary.
 			best = max(best, wordStart)
 		default:
 			best = max(best, substring)
