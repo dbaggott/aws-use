@@ -18,6 +18,8 @@ func TestMatchWord(t *testing.T) {
 		{"prod", "acme-production", wordStart},
 		{"9012", "123456789012", substring},
 		{"duct", "acme-production", substring},
+		{"-prod", "acme-production", wordStart},
+		{"-duct", "acme-production", noMatch},
 		{"prd", "production", abbreviation},
 		{"mgmt", "dnbg-management", abbreviation},
 		{"roa", "ReadOnlyAccess", abbreviation},
@@ -79,7 +81,7 @@ func TestRank(t *testing.T) {
 		{"acme", []int{0, 1, 2, 3, 4}},
 		{"access", []int{0, 1, 2, 3, 4}},
 		{"poweruser", []int{4}},
-		// Contains matches come before abbreviations.
+		// Words matched as typed come before abbreviations.
 		{"stg", []int{4}},
 		{"pua", []int{4}},
 		{"nomatch", []int{}},
@@ -103,7 +105,7 @@ func TestRankOrdersByStrength(t *testing.T) {
 	if want := []int{1, 2, 3, 4, 0}; !reflect.DeepEqual(indexes(got), want) {
 		t.Errorf("order = %v, want %v", indexes(got), want)
 	}
-	tiers := []Tier{Exact, Contains, Contains, Contains, Abbreviated}
+	tiers := []Tier{Exact, WordStart, WordStart, MidWord, Abbreviated}
 	for i, r := range got {
 		if r.Tier != tiers[i] {
 			t.Errorf("result %d tier = %d, want %d", i, r.Tier, tiers[i])
@@ -132,13 +134,23 @@ func TestUnambiguous(t *testing.T) {
 		want   int
 		wantOK bool
 	}{
-		// A unique substring match is unambiguous.
+		// A unique word-start match is unambiguous.
 		{[][]string{{"acme-production"}, {"acme-staging"}}, "prod", 0, true},
-		// Two substring matches are not.
+		// So is a unique mid-word match.
+		{[][]string{{"acme-production"}, {"acme-staging"}}, "duct", 0, true},
+		// Two word-start matches are not.
 		{[][]string{{"acme-production"}, {"acme-staging"}}, "acme", 0, false},
-		// An exact match wins over substring matches of the same word.
+		// A word-start match wins over mid-word matches of the same word: "ad"
+		// starts AdministratorAccess but is only inside ReadOnlyAccess.
+		{[][]string{{"AdministratorAccess"}, {"ReadOnlyAccess"}}, "ad", 0, true},
+		{[][]string{{"dnbg-production", "AdministratorAccess"}, {"dnbg-production", "ReadOnlyAccess"}}, "pr ad", 0, true},
+		// An exact match wins over mid-word matches of the same word.
+		{[][]string{{"ReadOnlyAccess"}, {"ad"}}, "ad", 1, true},
+		// Two mid-word matches are ambiguous.
+		{[][]string{{"ReadOnlyAccess"}, {"LoadBalancer"}}, "ad", 0, false},
+		// An exact match wins over word-start matches of the same word.
 		{[][]string{{"acme-production"}, {"acme"}}, "acme", 1, true},
-		// A unique substring match wins over abbreviations of the same word.
+		// A unique word-start match wins over abbreviations of the same word.
 		{[][]string{{"platform-reporting-ops-dev"}, {"acme-production"}}, "prod", 1, true},
 		// An abbreviation alone is never unambiguous: the user confirms it.
 		{[][]string{{"acme-production"}, {"acme-staging"}}, "prd", 0, false},

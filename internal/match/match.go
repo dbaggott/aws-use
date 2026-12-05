@@ -19,6 +19,7 @@
 package match
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"unicode"
@@ -31,8 +32,12 @@ type Tier int
 const (
 	// Abbreviated: some word matched only as an abbreviation.
 	Abbreviated Tier = iota + 1
-	// Contains: every word appears in a field as typed.
-	Contains
+	// MidWord: every word appears in a field as typed, some only inside a word
+	// ("ad" in ReadOnlyAccess).
+	MidWord
+	// WordStart: every word starts a field or a word inside one ("ad" for
+	// AdministratorAccess).
+	WordStart
 	// Exact: every word is a whole field.
 	Exact
 )
@@ -62,10 +67,14 @@ func (k kind) tier() Tier {
 	switch k {
 	case exact:
 		return Exact
+	case prefix, wordStart:
+		return WordStart
+	case substring:
+		return MidWord
 	case abbreviation:
 		return Abbreviated
 	default:
-		return Contains
+		panic(fmt.Sprintf("match: no tier for kind %d", k))
 	}
 }
 
@@ -106,11 +115,11 @@ func Rank(items [][]string, query string) []Result {
 }
 
 // Unambiguous reports the one item that results name outright: the only result
-// in the strongest tier, when that tier is Exact or Contains. An abbreviation is
+// in the strongest tier, when that tier is not Abbreviated. An abbreviation is
 // never unambiguous, however few items it matches: it is a guess at what was
 // meant, so the caller should ask the user to confirm it rather than act on it.
 func Unambiguous(results []Result) (int, bool) {
-	if len(results) == 0 || results[0].Tier < Contains {
+	if len(results) == 0 || results[0].Tier == Abbreviated {
 		return 0, false
 	}
 	if len(results) > 1 && results[1].Tier == results[0].Tier {
@@ -138,7 +147,8 @@ func matchWord(word, field string) kind {
 			return exact
 		case i == 0:
 			best = max(best, prefix)
-		case starts[i]:
+		case starts[i], !isAlnum(f[i]) && i+1 < len(f) && starts[i+1]:
+			// A word that begins with a separator ("-prod") typed the boundary.
 			best = max(best, wordStart)
 		default:
 			best = max(best, substring)

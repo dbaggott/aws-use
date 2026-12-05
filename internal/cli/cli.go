@@ -44,11 +44,13 @@ role from one list spanning all your sessions, and it sets AWS_PROFILE in your
 current shell. Type in the picker to filter it, then press Enter.
 
 Filter words on the command line are typed into the picker for you, and when
-they name one account/role outright, it switches without asking. A word equal to
-a session name narrows the list to that session. The rest match account names,
-account IDs, role names and session names, ignoring case: "prod" matches
-acme-production, and an abbreviation like "prd" works too, though an
-abbreviation always opens the picker to confirm.
+they name one account/role outright, it switches without asking: one match, or
+one that starts a word where the others only contain it ("ad" for
+AdministratorAccess over ReadOnlyAccess). A word equal to a session name
+narrows the list to that session. The rest match account names, account IDs,
+role names and session names, ignoring case: "prod" matches acme-production,
+and an abbreviation like "prd" works too, though an abbreviation always opens
+the picker to confirm.
 
 "aws-use sync" discovers everything your SSO sessions can assume and writes a
 ~/.aws/config profile for each account/role, so the switch, "ls" and "current"
