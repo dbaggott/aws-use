@@ -237,7 +237,7 @@ func TestSwitchWithARefusedToken(t *testing.T) {
 			if warned := strings.Contains(stderr, "could not check ReadOnly"); warned != tc.warns {
 				t.Errorf("warned %v, want %v:\n%s", warned, tc.warns, stderr)
 			}
-			if !strings.Contains(stderr, "acme: AWS rejected the cached SSO token\n") {
+			if !strings.Contains(stderr, "acme: AWS rejected the SSO token\n") {
 				t.Errorf("stderr doesn't say the token was rejected:\n%s", stderr)
 			}
 		})
