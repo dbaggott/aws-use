@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,7 @@ func TestCompleteFilter(t *testing.T) {
 	writeConfig(t, completionSessions+
 		managedProfile("dnbg-Acme-Production-Admin", "dnbg", "111111111111", "Acme Production", "AdministratorAccess")+
 		managedProfile("dnbg-Acme-Production-ReadOnly", "dnbg", "111111111111", "Acme Production", "ReadOnlyAccess")+
+		managedProfile("dnbg-Acme-Staging-ReadOnly", "dnbg", "444444444444", "Acme Staging", "ReadOnlyAccess")+
 		managedProfile("qhcorp-qh-dev-Admin", "qhcorp", "222222222222", "qh-dev", "AdministratorAccess")+
 		managedProfile("qhcorp-qh-dev-Deploy", "qhcorp", "222222222222", "qh-dev", "Deployer")+
 		// left behind by a session no longer configured: not offered
@@ -64,18 +66,22 @@ func TestCompleteFilter(t *testing.T) {
 		toComplete string
 		want       []string
 	}{
-		{"everything", nil, "", []string{"dnbg", "qhcorp", "Acme Production", "AdministratorAccess", "ReadOnlyAccess", "qh-dev", "Deployer"}},
+		{"everything", nil, "", []string{"dnbg", "qhcorp", "Acme", "Production", "Staging", "AdministratorAccess", "ReadOnlyAccess", "qh-dev", "Deployer"}},
 		{"session prefix", nil, "dn", []string{"dnbg"}},
 		{"mixed-case name, lower-case prefix", nil, "ad", []string{"administratorAccess"}},
 		{"mixed-case name, upper-case prefix", nil, "RE", []string{"REadOnlyAccess"}},
-		{"name containing a space", nil, "acme", []string{"acme Production"}},
+		{"first word of names containing a space", nil, "ac", []string{"acme"}},
+		{"sessions narrowed by an earlier word", []string{"deploy"}, "", []string{"qhcorp", "qh-dev", "Deployer"}},
+		{"narrowed by an earlier word", []string{"acme"}, "", []string{"dnbg", "Production", "Staging", "AdministratorAccess", "ReadOnlyAccess"}},
+		{"second word of a name containing a space", []string{"acme"}, "Pr", []string{"Production"}},
+		{"narrowed by earlier words, typed words left out", []string{"acme", "staging"}, "", []string{"dnbg", "ReadOnlyAccess"}},
 		{"after a session word, only its names", []string{"QHCORP"}, "", []string{"qh-dev", "AdministratorAccess", "Deployer"}},
-		{"after a session word, prefix", []string{"dnbg", "prod"}, "a", []string{"acme Production", "administratorAccess"}},
+		{"after a session word and a term", []string{"dnbg", "prod"}, "a", []string{"acme", "administratorAccess"}},
 		{"no match", nil, "zz", nil},
 	}
 	for _, c := range cases {
 		got, dir := completeFilter(nil, c.args, c.toComplete)
-		if !reflect.DeepEqual(got, c.want) {
+		if !reflect.DeepEqual(sorted(got), sorted(c.want)) {
 			t.Errorf("%s: completeFilter(%q, %q) = %q, want %q", c.name, c.args, c.toComplete, got, c.want)
 		}
 		if dir != cobra.ShellCompDirectiveNoFileComp {
@@ -89,12 +95,20 @@ func TestCompleteFilter(t *testing.T) {
 	}
 }
 
+// sorted returns a sorted copy of ss, nil for none.
+func sorted(ss []string) []string {
+	if len(ss) == 0 {
+		return nil
+	}
+	return slices.Sorted(slices.Values(ss))
+}
+
 func TestCompleteFilterOneSession(t *testing.T) {
 	writeConfig(t, "[sso-session dnbg]\nsso_start_url = https://d.example/start\n"+
 		managedProfile("dnbg-Acme-Production-Admin", "dnbg", "111111111111", "Acme Production", "AdministratorAccess"))
 
 	got, _ := completeFilter(nil, nil, "")
-	if want := []string{"Acme Production", "AdministratorAccess"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"Acme", "Production", "AdministratorAccess"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("one session: got %q, want %q", got, want)
 	}
 }

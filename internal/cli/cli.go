@@ -613,16 +613,22 @@ func humanDuration(d time.Duration) string {
 	}
 }
 
-// completeFilter offers shell completions for the filter words: the account
-// and role names of the configured sessions' synced catalog, plus SSO session
-// names. It reads only
-// ~/.aws/config (no network), so completion stays instant.
+// completeFilter offers shell completions for the filter words: the words of
+// the account and role names in the configured sessions' synced catalog, plus
+// SSO session names. It reads only ~/.aws/config (no network), so completion
+// stays instant.
+//
+// A name is offered word by word ("Acme Production" as "Acme" and
+// "Production"), since the switch splits its query into words anyway and a
+// candidate holding a space does not survive bash's completion. Only the names
+// of roles matching the words already typed are offered, matched the way the
+// switch matches them, and a word already typed is not offered again.
 //
 // Session names are offered only until one is chosen, and only with more than
 // one session, the same rule sessionWord applies to a query: with a single
 // session there's nothing to narrow, and once a prior word names a session the
-// rest filter accounts/roles within it, so the account and role names offered
-// are that session's alone.
+// rest filter accounts/roles within it. After other words, only the sessions
+// holding a matching role are offered.
 func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	sessions, err := awsconfig.SSOSessions()
 	if err != nil {
@@ -630,27 +636,38 @@ func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]str
 	}
 	var out []string
 	seen := map[string]bool{}
+	for _, a := range args {
+		seen[strings.ToLower(a)] = true
+	}
+	offer := func(word string) {
+		if c, ok := completeWord(word, toComplete); ok && !seen[strings.ToLower(c)] {
+			seen[strings.ToLower(c)] = true
+			out = append(out, c)
+		}
+	}
 	scope := sessions
-	if named, _, ok := sessionWord(sessions, args); ok {
+	named, terms, chosen := sessionWord(sessions, args)
+	if chosen {
 		scope = []awsconfig.SSOSession{named}
-	} else if len(sessions) > 1 {
+	}
+	roles, err := catalog(sessionNames(scope)...)
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	results := match.Rank(roleFields(roles, len(sessions) > 1), strings.Join(terms, " "))
+	if !chosen && len(sessions) > 1 {
 		for _, s := range sessions {
-			if strings.HasPrefix(s.Name, toComplete) {
-				seen[s.Name] = true
+			holds := func(r match.Result) bool { return roles[r.Index].SSOSession == s.Name }
+			if strings.HasPrefix(s.Name, toComplete) && (len(terms) == 0 || slices.ContainsFunc(results, holds)) {
+				seen[strings.ToLower(s.Name)] = true
 				out = append(out, s.Name)
 			}
 		}
 	}
-	roles, err := catalog(sessionNames(scope)...)
-	if err != nil {
-		return out, cobra.ShellCompDirectiveNoFileComp
-	}
-	for _, p := range roles {
-		for _, name := range []string{p.AccountName, p.RoleName} {
-			if c, ok := completeWord(name, toComplete); ok && !seen[c] {
-				seen[c] = true
-				out = append(out, c)
-			}
+	for _, r := range results {
+		p := roles[r.Index]
+		for _, w := range append(strings.Fields(p.AccountName), strings.Fields(p.RoleName)...) {
+			offer(w)
 		}
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
