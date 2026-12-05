@@ -268,13 +268,9 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 }
 
 // noMatch is the error when no account/role in the named sessions matches
-// search, with hint's line, if any, on a second line.
+// search, with hint under it.
 func noMatch(names []string, search string, hint syncHint) error {
-	msg := fmt.Sprintf("no account/role in %s matches %q", strings.Join(names, ", "), search)
-	if hint.line != "" {
-		msg += "\n  " + hint.line
-	}
-	return errors.New(msg)
+	return hint.under(fmt.Sprintf("no account/role in %s matches %q", strings.Join(names, ", "), search))
 }
 
 // sessionWord finds the first query word equal to a session name, ignoring
@@ -488,7 +484,8 @@ func currentFirst(roles []awsconfig.Profile) {
 // order. A session word lists that session alone, which is synced first if it
 // never has been, as ensureSynced does, leaving the other sessions untouched.
 // The rest match as match.Rank matches them. Words leaving no row are an
-// error, unless a session was left out, whose rows they might have matched.
+// error, unless a session was left out, whose rows they might have matched;
+// the error carries the listed sessions' sync hint, as the switch's does.
 //
 // After the table, each listed session's last-sync age goes to stderr.
 func runLs(ctx context.Context, filter []string) error {
@@ -557,7 +554,8 @@ func runLs(ctx context.Context, filter []string) error {
 			if failed != nil {
 				return failed
 			}
-			return fmt.Errorf("no account/role matches %q", strings.Join(filter, " "))
+			hint := newSyncHint(listed, len(sessions), now())
+			return hint.under(fmt.Sprintf("no account/role matches %q", strings.Join(filter, " ")))
 		}
 	}
 
