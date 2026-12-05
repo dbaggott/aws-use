@@ -710,7 +710,9 @@ func humanDuration(d time.Duration) string {
 // "Production"), since the switch splits its query into words anyway and a
 // candidate holding a space does not survive bash's completion. Only the names
 // of roles matching the words already typed are offered, matched the way the
-// switch matches them, and a word already typed is not offered again.
+// switch matches them, and a word already typed is not offered again. Every
+// word, session names included, matches the typed prefix ignoring case
+// (completeWord).
 //
 // Session names are offered only until one is chosen, and only with more than
 // one session, the same rule sessionWord applies to a query: with a single
@@ -746,9 +748,9 @@ func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]str
 	if !chosen && len(sessions) > 1 {
 		for _, s := range sessions {
 			holds := func(r match.Result) bool { return roles[r.Index].SSOSession == s.Name }
-			if strings.HasPrefix(s.Name, toComplete) && (len(terms) == 0 || slices.ContainsFunc(results, holds)) {
-				seen[strings.ToLower(s.Name)] = true
-				out = append(out, s.Name)
+			if c, ok := completeWord(s.Name, toComplete); ok && (len(terms) == 0 || slices.ContainsFunc(results, holds)) {
+				seen[strings.ToLower(c)] = true
+				out = append(out, c)
 			}
 		}
 	}
@@ -764,8 +766,9 @@ func completeFilter(cmd *cobra.Command, args []string, toComplete string) ([]str
 // completeWord reports whether name starts with toComplete, ignoring case, and
 // if so returns name with toComplete's own spelling of that prefix. Cobra's
 // bash script filters candidates against the typed word case-sensitively, so a
-// candidate must start with toComplete exactly; the switch ignores case, so the
-// changed case is harmless.
+// candidate must start with toComplete exactly; every command reading these
+// words (the switch, sync, logout) ignores case, so the changed case is
+// harmless.
 func completeWord(name, toComplete string) (string, bool) {
 	n := len(toComplete)
 	if name == "" || len(name) < n || !strings.EqualFold(name[:n], toComplete) {

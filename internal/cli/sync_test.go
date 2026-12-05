@@ -682,6 +682,19 @@ func TestCompleteSessions(t *testing.T) {
 	}
 }
 
+func TestCompleteSessionsMixedCase(t *testing.T) {
+	writeConfig(t, mixedCaseSessions)
+	many := completeSessions(-1)
+	for toComplete, want := range map[string][]string{"ac": {"acme"}, "AC": {"ACme"}, "Ac": {"Acme"}} {
+		if got, _ := many(nil, nil, toComplete); !reflect.DeepEqual(got, want) {
+			t.Errorf("completeSessions(%q) = %q, want %q", toComplete, got, want)
+		}
+	}
+	if got, _ := many(nil, []string{"ACME"}, ""); !reflect.DeepEqual(got, []string{"beta"}) {
+		t.Errorf("after ACME: %q, want only beta", got)
+	}
+}
+
 func TestSyncArguments(t *testing.T) {
 	writeConfig(t, twoPortals)
 	acmeAPI, betaAPI, _ := stubAWS(t)
