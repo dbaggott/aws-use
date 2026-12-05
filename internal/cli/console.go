@@ -28,19 +28,10 @@ func newConsoleCmd() *cobra.Command {
 		Short:   "Open the AWS console for an account/role in your browser",
 		Long: `Open the AWS Management Console, signed in as an account/role.
 
-With no filter words this opens the console for your active AWS_PROFILE. That
-path needs no valid SSO token — the link is built from ~/.aws/config alone, and
-the browser signs in with its own access portal session. When your CLI session
-is signed in, or can be renewed without a browser, aws-use first checks with
-AWS that the role is still yours, as switching does. Filter words select a different account/role exactly as switching does
-(across all your sessions, a session name narrowing the list to that session), and never change your shell.
-
-Not every role can necessarily be used in the console, and Identity Center does
-not publish which ones can: the account/role list "aws-use sync" discovers
-carries no console-access flag. So a role that can't be used there fails at the portal
-after you land, not here. The link is always printed before the browser opens,
-so you can see precisely what was attempted.`,
-		Example: `  aws-use console               open the console for the account/role you're on
+With no filter words, opens the console for your active AWS_PROFILE. Filter
+words pick a different account/role the way switching does, without changing
+your shell. The link is printed before the browser opens.`,
+		Example: `  aws-use console               open the console for the active account/role
   aws-use console prod          open the console for the "prod" account instead
   aws-use console --region us-west-2
   aws-use console -d https://console.aws.amazon.com/s3/home

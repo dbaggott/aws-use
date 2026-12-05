@@ -60,45 +60,25 @@ func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "aws-use [filter...]",
 		Short: "Switch your shell's AWS account/role",
-		Long: `Switch your shell's AWS account/role — across all your SSO sessions.
+		Long: `Switch your shell's AWS account/role, across all your SSO sessions.
 
-Run "aws-use" with no arguments to choose interactively: pick an account and
-role from one list spanning all your sessions, and it sets AWS_PROFILE in your
-current shell. Type in the picker to filter it, then press Enter.
+With no arguments, aws-use opens a picker listing every account/role you can
+assume; type to filter, Enter to switch. Filter words on the command line
+match account names, IDs, roles and session names ("prod", "admin", "prd"),
+and switch straight away when they pick out one account/role.
 
-Filter words on the command line are typed into the picker for you, and when
-they name one account/role outright, it switches without asking: one match, or
-one that starts a word where the others only contain it ("ad" for
-AdministratorAccess over ReadOnlyAccess). A word equal to a session name
-narrows the list to that session. The rest match account names, account IDs,
-role names and session names, ignoring case: "prod" matches acme-production,
-and an abbreviation like "prd" works too, though an abbreviation switches
-without asking only when it is the one match; among other matches it opens the
-picker to confirm.
+aws-use sets AWS_PROFILE to a standard SSO profile, so the AWS CLI, SDKs and
+Terraform just work. "aws-use sync" writes those profiles to ~/.aws/config;
+the first run asks for your AWS access portal's start URL.
 
-"aws-use sync" discovers everything your SSO sessions can assume and writes a
-~/.aws/config profile for each account/role, so the switch, "ls" and "current"
-read that local catalog instead of listing them from AWS; run "aws-use sync" again when
-your access changes. A switch checks with AWS that the role is still yours, and
-if it isn't, re-syncs that session and opens the picker again. With no portal
-set up yet, the first run asks for your AWS access portal's start URL and adds
-it; "aws-use sync <start-url>" adds another. aws-use *selects* the account/role by setting AWS_PROFILE
-to its SSO-backed profile — it does not assume the role or
-keep any credentials itself; your AWS CLI, SDKs, and Terraform resolve those from
-the profile on demand (signing you in automatically when the token has expired).
-
-Requires the shell hook, added once to your ~/.zshrc or ~/.bashrc:
-  eval "$(aws-use shellenv)"
-Without it, aws-use prints the profile it picked but can't change your shell.
-The hook also makes "au" a short alias for aws-use, unless "au" is already
-taken; "aws-use shellenv --no-alias" leaves the alias out.`,
-		Example: `  aws-use                 pick an account/role interactively, then switch
-  aws-use prod            filter to matches of "prod"
-  aws-use dnbg admin      jump to the dnbg session's admin role
-  aws-use sync            refresh the catalog of accounts/roles from AWS
-  aws-use ls              list every account/role you can assume
-  aws-use ls prod         list only the accounts/roles matching "prod"
-  aws-use console         open the AWS console for the account/role you're on`,
+Requires the shell hook in your ~/.zshrc or ~/.bashrc (it also adds "au" as
+a short alias):
+  eval "$(aws-use shellenv)"`,
+		Example: `  aws-use                 pick an account/role interactively
+  aws-use prod admin      switch to the admin role on the prod account
+  aws-use acme prod       match "prod" within the acme session only
+  aws-use ls prod         list the accounts/roles matching "prod"
+  aws-use console         open the AWS console for the active account/role`,
 		Version:           Version,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
