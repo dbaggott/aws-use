@@ -234,12 +234,8 @@ var loginFlow = func(ctx context.Context, sessionName, startURL, region string) 
 // decides when set; otherwise a headless session does, and then a line on
 // stderr says so, since the user did not ask for the change of flow.
 func useDeviceCode(getenv func(string) string, goos string, stderr io.Writer) bool {
-	switch v := getenv("AWS_USE_DEVICE_AUTH"); v {
-	case "":
-	case "0", "false":
-		return false
-	default:
-		return true
+	if v := getenv("AWS_USE_DEVICE_AUTH"); v != "" {
+		return v != "0" && v != "false"
 	}
 	if !isHeadless(getenv, goos) {
 		return false
