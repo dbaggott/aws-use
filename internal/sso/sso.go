@@ -1,7 +1,7 @@
 // Package sso handles AWS IAM Identity Center: reusing/writing the CLI-compatible
-// token cache, logging in (authorization-code + PKCE, with a device-code
-// fallback), refreshing tokens, and discovering the accounts and roles a session
-// can assume.
+// token cache, logging in (authorization-code + PKCE, or a device code on a
+// remote or headless machine), refreshing tokens, and discovering the accounts
+// and roles a session can assume.
 package sso
 
 import (
@@ -14,11 +14,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -209,8 +211,10 @@ func SilentToken(ctx context.Context, sessionName, startURL, region string) (str
 }
 
 // Login signs in interactively. It uses the authorization-code + PKCE flow (a
-// local browser + 127.0.0.1 callback) by default; set AWS_USE_DEVICE_AUTH to use
-// the device-authorization flow instead, which suits headless/remote shells.
+// local browser + 127.0.0.1 callback), or the device-authorization flow on a
+// remote or headless machine, where that callback is out of the browser's
+// reach. AWS_USE_DEVICE_AUTH overrides the choice: 0 or false forces the
+// browser flow, and any other non-empty value forces the device code.
 func Login(ctx context.Context, sessionName, startURL, region string) (string, error) {
 	// The browser comes up over the terminal, so say which portal it is for,
 	// and why, before it does.
@@ -220,10 +224,40 @@ func Login(ctx context.Context, sessionName, startURL, region string) (string, e
 
 // loginFlow runs the interactive sign-in Login announces. Swapped out by tests.
 var loginFlow = func(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	if os.Getenv("AWS_USE_DEVICE_AUTH") != "" {
+	if useDeviceCode(os.Getenv, runtime.GOOS, os.Stderr) {
 		return loginDeviceCode(ctx, sessionName, startURL, region)
 	}
 	return loginPKCE(ctx, sessionName, startURL, region)
+}
+
+// useDeviceCode is whether to sign in with a device code. AWS_USE_DEVICE_AUTH
+// decides when set; otherwise a headless session does, and then a line on
+// stderr says so, since the user did not ask for the change of flow.
+func useDeviceCode(getenv func(string) string, goos string, stderr io.Writer) bool {
+	switch v := getenv("AWS_USE_DEVICE_AUTH"); v {
+	case "":
+	case "0", "false":
+		return false
+	default:
+		return true
+	}
+	if !isHeadless(getenv, goos) {
+		return false
+	}
+	_, _ = fmt.Fprintln(stderr, "remote or headless session detected, using device-code sign-in (set AWS_USE_DEVICE_AUTH=0 to use the browser)")
+	return true
+}
+
+// isHeadless is whether a browser opened here is likely out of the user's
+// reach: an SSH session, or Linux with no display server. macOS and Windows
+// have no DISPLAY to check.
+func isHeadless(getenv func(string) string, goos string) bool {
+	for _, v := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		if getenv(v) != "" {
+			return true
+		}
+	}
+	return goos == "linux" && getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == ""
 }
 
 func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) (string, error) {
