@@ -114,15 +114,18 @@ func Rank(items [][]string, query string) []Result {
 	return out
 }
 
-// Unambiguous reports the one item that results name outright: the only result
-// in the strongest tier, when that tier is not Abbreviated. An abbreviation is
-// never unambiguous, however few items it matches: it is a guess at what was
-// meant, so the caller should ask the user to confirm it rather than act on it.
+// Unambiguous reports the one item that results name outright: the only result,
+// or the only result in the strongest tier when that tier is not Abbreviated.
+// An abbreviation is a guess at what was meant, so the best of several is not
+// unambiguous and the caller should ask the user to confirm it; an abbreviation
+// that is the only result of any tier leaves nothing else to pick.
 func Unambiguous(results []Result) (int, bool) {
-	if len(results) == 0 || results[0].Tier == Abbreviated {
+	switch {
+	case len(results) == 0:
 		return 0, false
-	}
-	if len(results) > 1 && results[1].Tier == results[0].Tier {
+	case len(results) == 1:
+		return results[0].Index, true
+	case results[0].Tier == Abbreviated, results[1].Tier == results[0].Tier:
 		return 0, false
 	}
 	return results[0].Index, true
