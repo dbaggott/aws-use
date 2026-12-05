@@ -63,7 +63,7 @@ func newRoot() *cobra.Command {
 		Long: `Switch your shell's AWS account/role, across all your SSO sessions.
 
 With no arguments, aws-use opens a picker listing every account/role you can
-assume. Filter words match account names, IDs, roles and session names
+assume. Filter words fuzzy-match account names, IDs, roles and session names
 ("prod", "admin", "prd"), and switch straight away when they pick out one
 account/role.
 
