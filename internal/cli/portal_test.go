@@ -3,17 +3,18 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ssoapi "github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
@@ -630,20 +631,18 @@ func TestWithoutATerminalNothingPrompts(t *testing.T) {
 
 func TestTextFormQuitKeys(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		msg   tea.KeyMsg
-		abort bool
+		name, input string
+		abort       bool
 	}{
-		{"esc", tea.KeyMsg{Type: tea.KeyEsc}, true},
-		{"ctrl+c", tea.KeyMsg{Type: tea.KeyCtrlC}, true},
-		{"a", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}, false},
+		{"esc", "\x1b", true},
+		{"ctrl+c", "\x03", true},
+		{"answer", "ab\r", false},
 	} {
 		value := ""
-		f := textForm("Session name", &value, "", func(string) error { return nil })
-		f.Init()
-		f.Update(tc.msg)
-		if got := f.State == huh.StateAborted; got != tc.abort {
-			t.Errorf("%s: aborted = %v, want %v", tc.name, got, tc.abort)
+		err := textForm("Session name", &value, "", func(string) error { return nil }).
+			WithInput(strings.NewReader(tc.input)).WithOutput(io.Discard).WithTimeout(5 * time.Second).Run()
+		if got := errors.Is(err, huh.ErrUserAborted); got != tc.abort || (!tc.abort && err != nil) {
+			t.Errorf("%s: Run() = %v, want aborted %v", tc.name, err, tc.abort)
 		}
 	}
 }
