@@ -657,7 +657,9 @@ func TestTextFormQuitKeys(t *testing.T) {
 func testTextForm(value *string, input string, quit bool) *huh.Form {
 	form := textForm("Session name", value, "", func(string) error { return nil })
 	if quit {
-		form = form.WithProgramOptions(tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+		// WithProgramOptions replaces huh's defaults: keep the one the output
+		// set below does not restore.
+		form = form.WithProgramOptions(tea.WithReportFocus(), tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
 			if _, ok := msg.(tea.KeyMsg); ok {
 				return tea.QuitMsg{}
 			}
@@ -677,7 +679,6 @@ func TestTerminatedPromptWritesNothing(t *testing.T) {
 		if title != titleName {
 			return "us-east-1", nil
 		}
-		value = "acme"
 		return runTextForm(testTextForm(&value, "\r", true), &value)
 	}
 	if _, err := syncAll(t, "https://acme.awsapps.com/start"); err == nil || err.Error() != "prompt: terminated" {
