@@ -67,6 +67,23 @@ func TestSwitchWordsAcrossSessions(t *testing.T) {
 	if err != nil || out != "export AWS_PROFILE=beta-prod-Admin\n" || len(*seen) != 0 {
 		t.Errorf("switch: %q, %v, %d pickers\n%s", out, err, len(*seen), stderr)
 	}
+
+	// So does an abbreviation that is the only match: "rdo" for ReadOnly.
+	seen = stubPicker(t, "")
+	out, stderr, err = capture(t, use("rdo"))
+	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" || len(*seen) != 0 {
+		t.Errorf("abbreviation: %q, %v, %d pickers\n%s", out, err, len(*seen), stderr)
+	}
+
+	// The best of several abbreviations opens the picker: "apd" abbreviates
+	// acme-prod, which has two roles.
+	seen = stubPicker(t, "")
+	if _, _, err := capture(t, use("apd")); err == nil {
+		t.Error("cancelled picker: no error")
+	}
+	if len(*seen) != 1 || (*seen)[0].search != "apd" {
+		t.Errorf("picker calls %+v, want one searching %q", *seen, "apd")
+	}
 }
 
 func TestRoleLabels(t *testing.T) {

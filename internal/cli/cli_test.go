@@ -270,6 +270,9 @@ func TestCommandLineLookupSwitches(t *testing.T) {
 		// A unique substring match switches even when the same word abbreviates
 		// other roles: "san" is in acme-sandbox and abbreviates acme-staging.
 		{"san", "acme-sandbox", "AdministratorAccess"},
+		// An abbreviation switches when it is the only match.
+		{"pua", "acme-staging", "PowerUserAccess"},
+		{"stg", "acme-staging", "PowerUserAccess"},
 	}
 	for _, c := range cases {
 		got, ok, picks := lookup(readmeRoles, c.query)
@@ -290,10 +293,8 @@ func TestCommandLineLookupPicks(t *testing.T) {
 	}{
 		{"prod", []string{"acme-production/AdministratorAccess", "acme-production/ReadOnlyAccess"}},
 		{"admin", []string{"acme-production/AdministratorAccess", "acme-sandbox/AdministratorAccess"}},
-		// An abbreviation opens the picker to confirm, even when only one role
-		// matches.
-		{"pua", []string{"acme-staging/PowerUserAccess"}},
-		{"stg", []string{"acme-staging/PowerUserAccess"}},
+		// The best of several abbreviations opens the picker to confirm.
+		{"acsa", []string{"acme-sandbox/AdministratorAccess", "acme-staging/PowerUserAccess"}},
 		{"nothing", nil},
 	}
 	for _, c := range cases {

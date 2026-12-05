@@ -152,8 +152,10 @@ func TestUnambiguous(t *testing.T) {
 		{[][]string{{"acme-production"}, {"acme"}}, "acme", 1, true},
 		// A unique word-start match wins over abbreviations of the same word.
 		{[][]string{{"platform-reporting-ops-dev"}, {"acme-production"}}, "prod", 1, true},
-		// An abbreviation alone is never unambiguous: the user confirms it.
-		{[][]string{{"acme-production"}, {"acme-staging"}}, "prd", 0, false},
+		// An abbreviation that is the only result is unambiguous.
+		{[][]string{{"acme-production"}, {"acme-staging"}}, "prd", 0, true},
+		// The best of several abbreviations is not: the user confirms it.
+		{[][]string{{"acme-production"}, {"platform-reporting-ops-dev"}}, "prd", 0, false},
 		// A single item with no query is.
 		{[][]string{{"only"}}, "", 0, true},
 		{nil, "x", 0, false},
