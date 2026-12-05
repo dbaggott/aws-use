@@ -4,6 +4,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -251,14 +252,14 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 	search := strings.Join(terms, " ")
 	withSession := len(sessions) > 1
 	results := match.Rank(roleFields(roles, withSession), search)
+	hint := newSyncHint(listed, len(sessions), now())
 	if len(roles) == 0 || (len(results) == 0 && !interactive()) {
-		return awsconfig.SSOSession{}, awsconfig.Profile{}, search,
-			fmt.Errorf("no account/role in %s matches %q", strings.Join(names, ", "), search)
+		return awsconfig.SSOSession{}, awsconfig.Profile{}, search, noMatch(names, search, hint)
 	}
 	var p awsconfig.Profile
 	if i, ok := match.Unambiguous(results); ok {
 		p = roles[i]
-	} else if p, err = pickRole(roles, search, withSession); err != nil {
+	} else if p, err = pickRole(roles, search, withSession, hint); err != nil {
 		return awsconfig.SSOSession{}, awsconfig.Profile{}, search, err
 	}
 	for _, s := range listed {
@@ -267,6 +268,16 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 		}
 	}
 	return awsconfig.SSOSession{}, p, search, fmt.Errorf("profile %s is in session %q, which was not listed", p.Name, p.SSOSession)
+}
+
+// noMatch is the error when no account/role in the named sessions matches
+// search, with hint's line, if any, on a second line.
+func noMatch(names []string, search string, hint syncHint) error {
+	msg := fmt.Sprintf("no account/role in %s matches %q", strings.Join(names, ", "), search)
+	if hint.line != "" {
+		msg += "\n  " + hint.line
+	}
+	return errors.New(msg)
 }
 
 // sessionWord finds the first query word equal to a session name, ignoring
@@ -425,7 +436,8 @@ func roleFields(roles []awsconfig.Profile, withSession bool) [][]string {
 	return fields
 }
 
-// now is the clock frecency is measured with, swapped out by tests.
+// now is the clock frecency and sync ages are measured with, swapped out by
+// tests.
 var now = time.Now
 
 // orderRoles puts roles in the order the picker shows before anything is
@@ -480,6 +492,8 @@ func currentFirst(roles []awsconfig.Profile) {
 // never has been, as ensureSynced does, leaving the other sessions untouched.
 // The rest match as match.Rank matches them. Words leaving no row are an
 // error, unless a session was left out, whose rows they might have matched.
+//
+// After the table, each listed session's last-sync age goes to stderr.
 func runLs(ctx context.Context, filter []string) error {
 	sessions, err := portals(ctx)
 	if err != nil {
@@ -488,6 +502,7 @@ func runLs(ctx context.Context, filter []string) error {
 	withSession := len(sessions) > 1
 	named, terms, byName := sessionWord(sessions, filter)
 	synced := map[string]bool{}
+	var listed []awsconfig.SSOSession
 	var failed error
 	if byName {
 		s, err := ensureSynced(ctx, named)
@@ -495,6 +510,7 @@ func runLs(ctx context.Context, filter []string) error {
 			return err
 		}
 		synced[s.Name] = true
+		listed = []awsconfig.SSOSession{s}
 	} else {
 		unsynced := neverSynced(sessions)
 		switch {
@@ -513,6 +529,7 @@ func runLs(ctx context.Context, filter []string) error {
 		for _, s := range sessions {
 			if s.Synced != "" {
 				synced[s.Name] = true
+				listed = append(listed, s)
 			}
 		}
 	}
@@ -554,6 +571,13 @@ func runLs(ctx context.Context, filter []string) error {
 	}
 	for _, r := range rows {
 		fmt.Print(layout.line(active != "" && r.Name == active, r))
+	}
+	// On stderr, so the table stays the whole of stdout.
+	at := now()
+	for _, s := range listed {
+		if age, ok := syncAge(s.Synced, at); ok {
+			fmt.Fprintf(os.Stderr, "%s: synced %s\n", s.Name, age)
+		}
 	}
 	return failed
 }

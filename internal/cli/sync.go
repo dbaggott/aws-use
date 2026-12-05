@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/region"
@@ -86,9 +85,27 @@ func runSync(ctx context.Context, args []string) error {
 
 	s, err := sessionNamed(sessions, args[0])
 	if err != nil {
+		if s, ok := bracketed(sessions, args[0]); ok {
+			return fmt.Errorf("no session named %q; drop the brackets: aws-use sync %s", args[0], s.Name)
+		}
 		return err
 	}
 	return syncSessions(ctx, []awsconfig.SSOSession{s})
+}
+
+// bracketed finds the configured session arg names inside [ and ], as the
+// `[session]` placeholder of the sync hint reads when typed as written and the
+// shell passes the brackets through.
+func bracketed(sessions []awsconfig.SSOSession, arg string) (awsconfig.SSOSession, bool) {
+	inner, ok := strings.CutPrefix(arg, "[")
+	if !ok {
+		return awsconfig.SSOSession{}, false
+	}
+	if inner, ok = strings.CutSuffix(inner, "]"); !ok {
+		return awsconfig.SSOSession{}, false
+	}
+	s, err := sessionNamed(sessions, inner)
+	return s, err == nil
 }
 
 // sessionNamed finds the configured session named arg, ignoring case.
@@ -184,7 +201,7 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 	diffs := map[string]awsconfig.Diff{}
 	var others []awsconfig.Diff // sessions removed from the config earlier
 	if len(want)+len(remove)+len(keptDeclined) > 0 {
-		res, err := awsconfig.Reconcile(want, remove, keptDeclined, time.Now())
+		res, err := awsconfig.Reconcile(want, remove, keptDeclined, now())
 		if err != nil {
 			return err
 		}

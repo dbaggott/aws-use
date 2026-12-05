@@ -859,7 +859,7 @@ func TestLsWithoutAToken(t *testing.T) {
 			t.Errorf("ls lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(stderr, "not logged in") || stderr != "" {
+	if stderr != "acme: synced just now\nbeta: synced just now\n" {
 		t.Errorf("ls stderr = %q", stderr)
 	}
 }
