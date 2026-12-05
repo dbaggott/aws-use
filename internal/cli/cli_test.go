@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/match"
 	"github.com/dbaggott/aws-use/internal/sso"
@@ -51,23 +51,24 @@ func managedProfile(name, session, accountID, accountName, roleName string) stri
 const completionSessions = "[sso-session dnbg]\nsso_start_url = https://d.example/start\n\n" +
 	"[sso-session qhcorp]\nsso_start_url = https://q.example/start\n"
 
-// alignmentRows has an account name of 40 characters and a session name longer
-// than 10 among short ones.
+// alignmentRows has an account name of 40 characters, a session name longer
+// than 10, and names of double-width characters among short ones.
 var alignmentRows = []awsconfig.Profile{
 	{SSOSession: "acme", AccountName: "prod", AccountID: "111111111111", RoleName: "Admin"},
 	{SSOSession: "acme", AccountName: strings.Repeat("n", 40), AccountID: "222222222222", RoleName: "ReadOnly"},
 	{SSOSession: "a-very-long-session", AccountName: "dev", AccountID: "333333333333", RoleName: "Admin"},
 	{SSOSession: "acme", AccountID: "444444444444", RoleName: "Admin"}, // no name: the cell is the id alone
+	{SSOSession: "本番", AccountName: "本番環境", AccountID: "555555555555", RoleName: "Admin"},
 }
 
-// columnStart is the rune offset at which the column holding cell starts in
+// columnStart is the terminal-cell offset at which the column holding cell starts in
 // line, or -1.
 func columnStart(line, cell string) int {
 	i := strings.Index(line, "  "+cell)
 	if i < 0 {
 		return -1
 	}
-	return utf8.RuneCountInString(line[:i]) + 2
+	return lipgloss.Width(line[:i]) + 2
 }
 
 func TestRowLayoutAligns(t *testing.T) {

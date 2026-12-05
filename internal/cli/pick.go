@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -31,14 +30,14 @@ var pickRole = func(roles []awsconfig.Profile, query string, withSession bool) (
 func roleLabels(roles []awsconfig.Profile, withSession bool) []string {
 	var sessionW, nameW int
 	for _, r := range roles {
-		sessionW = max(sessionW, utf8.RuneCountInString(r.SSOSession))
-		nameW = max(nameW, utf8.RuneCountInString(r.AccountName))
+		sessionW = max(sessionW, lipgloss.Width(r.SSOSession))
+		nameW = max(nameW, lipgloss.Width(r.AccountName))
 	}
 	labels := make([]string, len(roles))
 	for i, r := range roles {
-		labels[i] = fmt.Sprintf("%-*s  %-12s  %s", nameW, r.AccountName, r.AccountID, r.RoleName)
+		labels[i] = padRight(r.AccountName, nameW) + "  " + fmt.Sprintf("%-12s  %s", r.AccountID, r.RoleName)
 		if withSession {
-			labels[i] = fmt.Sprintf("%-*s  %s", sessionW, r.SSOSession, labels[i])
+			labels[i] = padRight(r.SSOSession, sessionW) + "  " + labels[i]
 		}
 	}
 	return labels

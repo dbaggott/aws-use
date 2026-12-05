@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/match"
 	"github.com/dbaggott/aws-use/internal/sso"
@@ -572,14 +572,20 @@ type rowLayout struct{ session, account int }
 func newRowLayout(rows ...awsconfig.Profile) rowLayout {
 	l := rowLayout{session: len("SESSION"), account: len("ACCOUNT")}
 	for _, r := range rows {
-		l.session = max(l.session, utf8.RuneCountInString(r.SSOSession))
-		l.account = max(l.account, utf8.RuneCountInString(accountCell(r.AccountName, r.AccountID)))
+		l.session = max(l.session, lipgloss.Width(r.SSOSession))
+		l.account = max(l.account, lipgloss.Width(accountCell(r.AccountName, r.AccountID)))
 	}
 	return l
 }
 
 func (l rowLayout) format(marker, session, account, role, note string) string {
-	return fmt.Sprintf("%s %-*s  %-*s  %s%s\n", marker, l.session, session, l.account, account, role, note)
+	return marker + " " + padRight(session, l.session) + "  " + padRight(account, l.account) + "  " + role + note + "\n"
+}
+
+// padRight pads s with spaces to width terminal cells. fmt's %-*s pads by
+// rune, which misaligns names holding wide characters such as CJK.
+func padRight(s string, width int) string {
+	return s + strings.Repeat(" ", max(0, width-lipgloss.Width(s)))
 }
 
 // header is the column header printed above the rows.

@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
 )
@@ -107,7 +107,7 @@ func TestRoleLabelsAlign(t *testing.T) {
 		labels := roleLabels(alignmentRows, withSession)
 		// The role is the last column, so it starts where the rest of the row ends.
 		roleAt := func(i int) int {
-			return utf8.RuneCountInString(strings.TrimSuffix(labels[i], alignmentRows[i].RoleName))
+			return lipgloss.Width(strings.TrimSuffix(labels[i], alignmentRows[i].RoleName))
 		}
 		for i, l := range labels {
 			if roleAt(i) != roleAt(0) {
