@@ -200,8 +200,9 @@ func stderrOf(t *testing.T, fn func()) string {
 		_, _ = io.Copy(&b, r)
 		done <- b.String()
 	}()
-	fn()
-	_ = w.Close()
-	os.Stderr = old
+	func() {
+		defer func() { _ = w.Close(); os.Stderr = old }()
+		fn()
+	}()
 	return <-done
 }

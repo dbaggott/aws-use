@@ -73,7 +73,7 @@ func Logout(ctx context.Context, newClient func(region string) (LogoutClient, er
 // margin: a token with seconds left still holds a session to end.
 func unexpired(t cachedToken) bool {
 	exp, err := time.Parse(time.RFC3339, t.ExpiresAt)
-	return t.AccessToken != "" && err == nil && time.Now().Before(exp)
+	return t.AccessToken != "" && err == nil && now().Before(exp)
 }
 
 // refresh is Refresh, swapped out by tests.

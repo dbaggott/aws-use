@@ -119,7 +119,7 @@ func expiresWithin(t cachedToken, d time.Duration) bool {
 	return t.AccessToken == "" || err != nil || now().Add(d).After(exp)
 }
 
-// usable is whether t can be handed out: it has more than expiryBuffer left.
+// usable is whether t can be handed out: it has expiryBuffer or more left.
 func usable(t cachedToken) bool {
 	return !expiresWithin(t, expiryBuffer)
 }
@@ -277,7 +277,7 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 				StartURL:     startURL,
 				Region:       region,
 				AccessToken:  aws.ToString(tok.AccessToken),
-				ExpiresAt:    time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).UTC().Format(time.RFC3339),
+				ExpiresAt:    now().Add(time.Duration(tok.ExpiresIn) * time.Second).UTC().Format(time.RFC3339),
 				ClientID:     aws.ToString(reg.ClientId),
 				ClientSecret: aws.ToString(reg.ClientSecret),
 				RefreshToken: aws.ToString(tok.RefreshToken),
@@ -576,7 +576,7 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 		StartURL:     startURL,
 		Region:       region,
 		AccessToken:  aws.ToString(tok.AccessToken),
-		ExpiresAt:    time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).UTC().Format(time.RFC3339),
+		ExpiresAt:    now().Add(time.Duration(tok.ExpiresIn) * time.Second).UTC().Format(time.RFC3339),
 		ClientID:     aws.ToString(reg.ClientId),
 		ClientSecret: aws.ToString(reg.ClientSecret),
 		RefreshToken: aws.ToString(tok.RefreshToken),
