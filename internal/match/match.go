@@ -114,11 +114,11 @@ func Rank(items [][]string, query string) []Result {
 	return out
 }
 
-// Unambiguous reports the one item that results name outright: the only result,
-// or the only result in the strongest tier when that tier is not Abbreviated.
-// An abbreviation is a guess at what was meant, so the best of several is not
-// unambiguous and the caller should ask the user to confirm it; an abbreviation
-// that is the only result of any tier leaves nothing else to pick.
+// Unambiguous reports the one item that results name outright: the sole result,
+// whatever its tier, or else the only result in the strongest tier when that
+// tier is not Abbreviated. An abbreviation is a guess at what was meant, so
+// when other items match too the caller should ask the user to confirm it;
+// when no other item matches at all, there is nothing else to pick.
 func Unambiguous(results []Result) (int, bool) {
 	switch {
 	case len(results) == 0:
