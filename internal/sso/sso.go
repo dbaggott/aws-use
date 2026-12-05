@@ -224,24 +224,25 @@ func Login(ctx context.Context, sessionName, startURL, region string) (string, e
 
 // loginFlow runs the interactive sign-in Login announces. Swapped out by tests.
 var loginFlow = func(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	if useDeviceCode(os.Getenv, runtime.GOOS, os.Stderr) {
-		return loginDeviceCode(ctx, sessionName, startURL, region)
+	if device, detected := useDeviceCode(os.Getenv, runtime.GOOS, os.Stderr); device {
+		return loginDeviceCode(ctx, sessionName, startURL, region, !detected)
 	}
 	return loginPKCE(ctx, sessionName, startURL, region)
 }
 
-// useDeviceCode is whether to sign in with a device code. AWS_USE_DEVICE_AUTH
+// useDeviceCode is whether to sign in with a device code, and whether the
+// headless check rather than AWS_USE_DEVICE_AUTH decided it. AWS_USE_DEVICE_AUTH
 // decides when set; otherwise a headless session does, and then a line on
 // stderr says so, since the user did not ask for the change of flow.
-func useDeviceCode(getenv func(string) string, goos string, stderr io.Writer) bool {
+func useDeviceCode(getenv func(string) string, goos string, stderr io.Writer) (device, detected bool) {
 	if v := getenv("AWS_USE_DEVICE_AUTH"); v != "" {
-		return v != "0" && v != "false"
+		return v != "0" && v != "false", false
 	}
 	if !isHeadless(getenv, goos) {
-		return false
+		return false, false
 	}
 	_, _ = fmt.Fprintln(stderr, "remote or headless session detected, using device-code sign-in (set AWS_USE_DEVICE_AUTH=0 to use the browser)")
-	return true
+	return true, true
 }
 
 // isHeadless is whether a browser opened here is likely out of the user's
@@ -256,7 +257,10 @@ func isHeadless(getenv func(string) string, goos string) bool {
 	return goos == "linux" && getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == ""
 }
 
-func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) (string, error) {
+// loginDeviceCode signs in with a device code. With openBrowser false it only
+// prints the URL: on a headless machine a browser would open where the user
+// can't see it, or as a text browser over the terminal.
+func loginDeviceCode(ctx context.Context, sessionName, startURL, region string, openBrowser bool) (string, error) {
 	cfg, err := clientConfig(region)
 	if err != nil {
 		return "", err
@@ -283,10 +287,15 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 	}
 
 	url := aws.ToString(auth.VerificationUriComplete)
-	fmt.Fprintf(os.Stderr, "Opening %s\n", url)
-	fmt.Fprintf(os.Stderr, "If the browser does not open, visit it manually. Verification code: %s\n",
-		aws.ToString(auth.UserCode))
-	_ = browser.Open(url)
+	if openBrowser {
+		fmt.Fprintf(os.Stderr, "Opening %s\n", url)
+		fmt.Fprintf(os.Stderr, "If the browser does not open, visit it manually. Verification code: %s\n",
+			aws.ToString(auth.UserCode))
+		_ = browser.Open(url)
+	} else {
+		fmt.Fprintf(os.Stderr, "Visit %s in a browser to sign in. Verification code: %s\n",
+			url, aws.ToString(auth.UserCode))
+	}
 
 	interval := time.Duration(auth.Interval) * time.Second
 	if interval <= 0 {

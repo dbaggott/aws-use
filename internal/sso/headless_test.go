@@ -23,6 +23,7 @@ func TestIsHeadless(t *testing.T) {
 		{"linux with DISPLAY", map[string]string{"DISPLAY": ":0"}, "linux", false},
 		{"linux with WAYLAND_DISPLAY", map[string]string{"WAYLAND_DISPLAY": "wayland-0"}, "linux", false},
 		{"darwin without a display", nil, "darwin", false},
+		{"windows without a display", nil, "windows", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -34,20 +35,24 @@ func TestIsHeadless(t *testing.T) {
 }
 
 func TestUseDeviceCode(t *testing.T) {
-	headless := map[string]string{"SSH_TTY": "/dev/pts/0"}
+	ssh := map[string]string{"SSH_TTY": "/dev/pts/0"}
+	desktop := map[string]string{"DISPLAY": ":0"}
 	cases := []struct {
 		name       string
 		deviceAuth string
 		env        map[string]string
+		goos       string
 		want       bool
-		wantNotice bool
+		detected   bool
 	}{
-		{"unset, not headless", "", nil, false, false},
-		{"unset, headless", "", headless, true, true},
-		{"0, headless", "0", headless, false, false},
-		{"false, headless", "false", headless, false, false},
-		{"1, not headless", "1", nil, true, false},
-		{"1, headless", "1", headless, true, false},
+		{"unset, darwin", "", nil, "darwin", false, false},
+		{"unset, linux desktop", "", desktop, "linux", false, false},
+		{"unset, ssh", "", ssh, "darwin", true, true},
+		{"unset, linux without a display", "", nil, "linux", true, true},
+		{"0, ssh", "0", ssh, "darwin", false, false},
+		{"false, linux without a display", "false", nil, "linux", false, false},
+		{"1, darwin", "1", nil, "darwin", true, false},
+		{"1, ssh", "1", ssh, "darwin", true, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -56,11 +61,12 @@ func TestUseDeviceCode(t *testing.T) {
 				env[k] = v
 			}
 			var stderr bytes.Buffer
-			if got := useDeviceCode(envOf(env), "darwin", &stderr); got != c.want {
-				t.Errorf("useDeviceCode = %v, want %v", got, c.want)
+			got, detected := useDeviceCode(envOf(env), c.goos, &stderr)
+			if got != c.want || detected != c.detected {
+				t.Errorf("useDeviceCode = %v, %v, want %v, %v", got, detected, c.want, c.detected)
 			}
-			if gotNotice := stderr.Len() > 0; gotNotice != c.wantNotice {
-				t.Errorf("notice printed = %v (%q), want %v", gotNotice, stderr.String(), c.wantNotice)
+			if notice := stderr.Len() > 0; notice != c.detected {
+				t.Errorf("notice printed = %v (%q), want %v", notice, stderr.String(), c.detected)
 			}
 		})
 	}
