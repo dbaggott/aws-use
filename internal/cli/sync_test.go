@@ -833,7 +833,13 @@ func TestLocalReadsMakeNoDiscoveryCalls(t *testing.T) {
 	if err != nil || !strings.Contains(out, "333333333333") {
 		t.Errorf("console: %q, %v", out, err)
 	}
-	completeFilter(nil, nil, "")
+	before := tr.calls()
+	if got, _ := completeFilter(nil, nil, "acme-"); !slices.Equal(got, []string{"acme-prod"}) {
+		t.Errorf("completion: got %q, want the synced account name", got)
+	}
+	if after := tr.calls(); after != before {
+		t.Errorf("completion made %d SSO calls, want 0", after-before)
+	}
 
 	// The switch and console each check their role, and that is all.
 	if tr.listAccounts+tr.listRoles != 0 || tr.roleChecks != 2 {
