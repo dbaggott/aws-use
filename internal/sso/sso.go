@@ -109,15 +109,14 @@ const expiryBuffer = 1 * time.Minute
 const refreshWindow = 15 * time.Minute
 
 // refreshTimeout bounds an early refresh, so a hung network delays a command by
-// this much at most before it goes on with the cached token. Swapped out by
-// tests.
-var refreshTimeout = 10 * time.Second
-
+// this much at most before it goes on with the cached token.
 // expiredRefreshTimeout bounds the refresh of an expired token, or one within
-// expiryBuffer of expiry. It is longer than refreshTimeout because giving up
-// here leaves no working token, and costs a browser sign-in. Swapped out by
-// tests.
-var expiredRefreshTimeout = 30 * time.Second
+// expiryBuffer of expiry, and is longer because giving up there leaves no
+// working token and costs a browser sign-in. Both are swapped out by tests.
+var (
+	refreshTimeout        = 10 * time.Second
+	expiredRefreshTimeout = 30 * time.Second
+)
 
 // now is time.Now, swapped out by tests.
 var now = time.Now
