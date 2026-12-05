@@ -25,13 +25,19 @@ var pickRole = func(roles []awsconfig.Profile, query string, withSession bool) (
 }
 
 // roleLabels are the picker's rows for roles: account name, account ID and
-// role, led by the session when withSession.
+// role, led by the session when withSession. The session and account-name
+// columns are as wide as their longest value in roles.
 func roleLabels(roles []awsconfig.Profile, withSession bool) []string {
+	var sessionW, nameW int
+	for _, r := range roles {
+		sessionW = max(sessionW, lipgloss.Width(r.SSOSession))
+		nameW = max(nameW, lipgloss.Width(r.AccountName))
+	}
 	labels := make([]string, len(roles))
 	for i, r := range roles {
-		labels[i] = fmt.Sprintf("%-24s  %-12s  %s", r.AccountName, r.AccountID, r.RoleName)
+		labels[i] = padRight(r.AccountName, nameW) + "  " + fmt.Sprintf("%-12s  %s", r.AccountID, r.RoleName)
 		if withSession {
-			labels[i] = fmt.Sprintf("%-10s  %s", r.SSOSession, labels[i])
+			labels[i] = padRight(r.SSOSession, sessionW) + "  " + labels[i]
 		}
 	}
 	return labels
