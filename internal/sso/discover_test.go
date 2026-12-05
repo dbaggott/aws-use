@@ -28,8 +28,8 @@ func TestNewClientRetriesAdaptively(t *testing.T) {
 	}
 }
 
-// The default retry quota (500 tokens, 5 per throttled retry, refunded only on
-// success) would refuse a retry after 100 failed throttled ones.
+// The default retry quota (500 tokens, 5 per throttled retry) would refuse a
+// retry after 100 failed throttled ones.
 func TestSSORetryerHasNoRetryQuota(t *testing.T) {
 	r := ssoRetryer()
 	throttled := &ssotypes.TooManyRequestsException{Message: aws.String("Rate exceeded")}
@@ -45,7 +45,7 @@ func TestOIDCClientKeepsDefaultRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := ssooidc.NewFromConfig(cfg).Options().Retryer
+	r := newTokenCreator(cfg).(*ssooidc.Client).Options().Retryer
 	if _, ok := r.(*retry.Standard); !ok {
 		t.Fatalf("retryer is %T, want *retry.Standard", r)
 	}
