@@ -3,16 +3,19 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ssoapi "github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
+	"github.com/charmbracelet/huh"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
 	"gopkg.in/ini.v1"
@@ -623,5 +626,23 @@ func TestWithoutATerminalNothingPrompts(t *testing.T) {
 				t.Errorf("%v\n%s", err, stderr)
 			}
 		})
+	}
+}
+
+func TestTextFormQuitKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		abort       bool
+	}{
+		{"esc", "\x1b", true},
+		{"ctrl+c", "\x03", true},
+		{"answer", "ab\r", false},
+	} {
+		value := ""
+		err := textForm("Session name", &value, "", func(string) error { return nil }).
+			WithInput(strings.NewReader(tc.input)).WithOutput(io.Discard).WithTimeout(5 * time.Second).Run()
+		if got := errors.Is(err, huh.ErrUserAborted); got != tc.abort || (!tc.abort && err != nil) {
+			t.Errorf("%s: Run() = %v, want aborted %v", tc.name, err, tc.abort)
+		}
 	}
 }

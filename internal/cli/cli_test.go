@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/match"
@@ -413,6 +417,26 @@ func TestCurrentFirst(t *testing.T) {
 		currentFirst(roles)
 		if !reflect.DeepEqual(roles, readmeRoles) {
 			t.Errorf("AWS_PROFILE=%q reordered roles: %v", active, names(roles))
+		}
+	}
+}
+
+func TestExitStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		code   int
+		report bool
+	}{
+		{"success", nil, 0, false},
+		{"picker or prompt cancelled", huh.ErrUserAborted, 130, false},
+		{"cancel wrapped", fmt.Errorf("repick: %w", huh.ErrUserAborted), 130, false},
+		{"picker interrupted", fmt.Errorf("picker: %w", tea.ErrInterrupted), 130, false},
+		{"other error", errors.New("no account/role matches"), 1, true},
+	} {
+		code, report := exitStatus(tc.err)
+		if code != tc.code || report != tc.report {
+			t.Errorf("%s: exitStatus = (%d, %v), want (%d, %v)", tc.name, code, report, tc.code, tc.report)
 		}
 	}
 }

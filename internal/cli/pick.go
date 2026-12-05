@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -63,8 +64,11 @@ func runPicker(title string, labels []string, fields [][]string, query, noMatche
 		return 0, fmt.Errorf("picker: %w", err)
 	}
 	p := final.(picker)
-	if p.aborted || !p.done {
-		// !done: bubbletea quit without a key, on SIGINT or SIGTERM.
+	if !p.done {
+		// bubbletea quit without a key, on SIGTERM: not the user's cancel.
+		return 0, errors.New("picker: terminated")
+	}
+	if p.aborted {
 		return 0, huh.ErrUserAborted
 	}
 	return p.chosen, nil
