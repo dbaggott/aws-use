@@ -232,6 +232,9 @@ func TestSwitchWithARefusedToken(t *testing.T) {
 			if warned := strings.Contains(stderr, "could not check ReadOnly"); warned != tc.warns {
 				t.Errorf("warned %v, want %v:\n%s", warned, tc.warns, stderr)
 			}
+			if !strings.Contains(stderr, "acme: AWS rejected the cached SSO token\n") {
+				t.Errorf("stderr doesn't say the token was rejected:\n%s", stderr)
+			}
 		})
 	}
 }
@@ -288,9 +291,10 @@ func TestConsoleChecksOnlyWithASilentToken(t *testing.T) {
 		src    sso.TokenSource
 		checks int
 	}{
-		"expired":   {sso.NoToken, 0},
-		"cached":    {sso.Cached, 1},
-		"refreshed": {sso.Refreshed, 1},
+		"expired":     {sso.NoToken, 0},
+		"cached":      {sso.Cached, 1},
+		"refreshed":   {sso.Refreshed, 1},
+		"unrenewable": {sso.Unrenewable, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, tr := syncedAPIs(t)
@@ -307,6 +311,9 @@ func TestConsoleChecksOnlyWithASilentToken(t *testing.T) {
 			}
 			if tr.roleChecks != tc.checks {
 				t.Errorf("%d checks, want %d", tr.roleChecks, tc.checks)
+			}
+			if strings.Contains(stderr, "SSO") {
+				t.Errorf("stderr reports on the SSO session:\n%s", stderr)
 			}
 		})
 	}

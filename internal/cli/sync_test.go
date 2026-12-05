@@ -566,6 +566,22 @@ func TestSyncReportsHowEachSessionSignedIn(t *testing.T) {
 	}
 }
 
+func TestSyncUsesAnUnrenewableToken(t *testing.T) {
+	writeConfig(t, twoPortals)
+	stubAWS(t)
+	// stubAWS fails the test on a browser sign-in or a question.
+	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) {
+		return "token", sso.Unrenewable
+	}
+	stderr, err := syncAll(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "acme: signed in (cached token)\n") || !strings.Contains(stderr, "beta: signed in (cached token)\n") {
+		t.Errorf("stderr = %q", stderr)
+	}
+}
+
 func TestSyncDeclineCanRemoveThePortal(t *testing.T) {
 	writeConfig(t, twoPortals+
 		"\n[profile beta-prod-Admin]\nsso_session = beta\nsso_account_id = 333333333333\nsso_role_name = Admin\nregion = us-west-2\naws_use_managed = true\naws_use_account_name = beta-prod\n"+
