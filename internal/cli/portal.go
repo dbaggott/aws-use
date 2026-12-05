@@ -79,8 +79,9 @@ func ensureSynced(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSes
 
 // syncStartURL syncs the session whose start URL is startURL, or else adds the
 // portal: it asks for the portal's SSO region, the default region for its new
-// profiles and a name for its session, and syncs the new session, which writes its [sso-session] block only with a
-// successful sync. It returns the session's name.
+// profiles and a name for its session, and syncs the new session, which writes
+// its [sso-session] block only with a successful sync. It returns the session's
+// name.
 func syncStartURL(ctx context.Context, sessions []awsconfig.SSOSession, startURL string) (string, error) {
 	startURL, err := sso.NormalizeStartURL(startURL)
 	if err != nil {
