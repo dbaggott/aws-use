@@ -71,7 +71,7 @@ func TestSwitchMakesOneSSOCall(t *testing.T) {
 }
 
 func TestSwitchChecksTheProfileBlock(t *testing.T) {
-	acmeAPI, _, _ := syncedAPIs(t)
+	acmeAPI, _, tr := syncedAPIs(t)
 	// The picker hands back a row whose IDs differ from its block's.
 	old := pickRole
 	t.Cleanup(func() { pickRole = old })
@@ -84,6 +84,10 @@ func TestSwitchChecksTheProfileBlock(t *testing.T) {
 	}
 	if in := acmeAPI.checks[0]; aws.ToString(in.AccountId) != "111111111111" {
 		t.Errorf("checked account %s, want the block's 111111111111", aws.ToString(in.AccountId))
+	}
+	// Looking for the row's role, Other, would have found it gone and re-synced.
+	if tr.roleChecks != 1 || tr.listAccounts != 0 {
+		t.Errorf("%d checks, %d re-syncs; want 1 and 0, the block's Admin found", tr.roleChecks, tr.listAccounts)
 	}
 }
 
