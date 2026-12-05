@@ -8,9 +8,51 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
+	"github.com/aws/aws-sdk-go-v2/service/ssooidc"
 )
+
+func TestNewClientRetriesAdaptively(t *testing.T) {
+	c, err := NewClient("us-west-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := c.(*sso.Client).Options().Retryer
+	if _, ok := r.(*retry.AdaptiveMode); !ok {
+		t.Fatalf("retryer is %T, want *retry.AdaptiveMode", r)
+	}
+	if got := r.MaxAttempts(); got != discoverMaxAttempts {
+		t.Errorf("MaxAttempts() = %d, want %d", got, discoverMaxAttempts)
+	}
+}
+
+// The default retry quota (500 tokens, 5 per throttled retry, refunded only on
+// success) would refuse a retry after 100 failed throttled ones.
+func TestDiscoverRetryerHasNoRetryQuota(t *testing.T) {
+	r := discoverRetryer()
+	throttled := &ssotypes.TooManyRequestsException{Message: aws.String("Rate exceeded")}
+	for i := range 1000 {
+		if _, err := r.GetRetryToken(context.Background(), throttled); err != nil {
+			t.Fatalf("GetRetryToken #%d: %v", i+1, err)
+		}
+	}
+}
+
+func TestOIDCClientKeepsDefaultRetries(t *testing.T) {
+	cfg, err := clientConfig("us-west-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ssooidc.NewFromConfig(cfg).Options().Retryer
+	if _, ok := r.(*retry.Standard); !ok {
+		t.Fatalf("retryer is %T, want *retry.Standard", r)
+	}
+	if got := r.MaxAttempts(); got != retry.DefaultMaxAttempts {
+		t.Errorf("MaxAttempts() = %d, want %d", got, retry.DefaultMaxAttempts)
+	}
+}
 
 // rolesAPI grants every account one role, except failing account bad.
 type rolesAPI struct {

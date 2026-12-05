@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc"
 	oidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
@@ -379,12 +381,31 @@ func NewClient(region string) (Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sso.NewFromConfig(cfg), nil
+	return sso.NewFromConfig(cfg, func(o *sso.Options) { o.Retryer = discoverRetryer() }), nil
 }
 
-// discoverConcurrency bounds the ListAccountRoles calls in flight at once. The
-// SDK's default retryer backs off on TooManyRequestsException.
+// discoverConcurrency bounds the ListAccountRoles calls in flight at once.
+// Throttling (TooManyRequestsException) is absorbed by discoverRetryer.
 const discoverConcurrency = 8
+
+// discoverMaxAttempts bounds each SSO call's attempts, enough to ride out a
+// sustained throttle in a large org while a real outage still fails promptly.
+const discoverMaxAttempts = 10
+
+// discoverRetryer is the SSO client's retryer. Adaptive mode lowers the client's
+// send rate once it sees throttling, which suits Discover's burst of
+// ListAccountRoles calls. The retry quota is off (ratelimit.None): its token
+// bucket is per client and refills only on a successful retry, so a sync of a
+// large org could drain it and then fail every remaining call at once. The
+// attempt limit and the adaptive send rate still bound the retries.
+func discoverRetryer() aws.Retryer {
+	return retry.NewAdaptiveMode(func(ao *retry.AdaptiveModeOptions) {
+		ao.StandardOptions = append(ao.StandardOptions, func(so *retry.StandardOptions) {
+			so.MaxAttempts = discoverMaxAttempts
+			so.RateLimiter = ratelimit.None
+		})
+	})
+}
 
 // Discover lists every (account, role) the access token can assume in a
 // session: one ListAccounts listing, then each account's ListAccountRoles
