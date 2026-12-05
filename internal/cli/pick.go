@@ -14,14 +14,23 @@ import (
 )
 
 // pickRole asks the user to choose one of roles, with query already typed into
-// the search box. roles is in the order to show before anything is typed, and
-// withSession is roleFields'. Swapped out by tests.
-var pickRole = func(roles []awsconfig.Profile, query string, withSession bool) (awsconfig.Profile, error) {
-	i, err := runPicker("account / role", roleLabels(roles, withSession), roleFields(roles, withSession), query)
+// the search box. roles is in the order to show before anything is typed,
+// withSession is roleFields', and hint says how fresh the catalog is, in the
+// title and when nothing matches. Swapped out by tests.
+var pickRole = func(roles []awsconfig.Profile, query string, withSession bool, hint syncHint) (awsconfig.Profile, error) {
+	i, err := runPicker(roleTitle(hint), roleLabels(roles, withSession), roleFields(roles, withSession), query, hint.line)
 	if err != nil {
 		return awsconfig.Profile{}, err
 	}
 	return roles[i], nil
+}
+
+// roleTitle is the role picker's title, with hint's age after it.
+func roleTitle(hint syncHint) string {
+	if hint.title == "" {
+		return "account / role"
+	}
+	return "account / role · " + hint.title
 }
 
 // roleLabels are the picker's rows for roles: account name, account ID and
@@ -44,10 +53,11 @@ func roleLabels(roles []awsconfig.Profile, withSession bool) []string {
 }
 
 // runPicker shows the filter-as-you-type picker and returns the index of the
-// chosen item. It draws on stderr: the shell hook evals stdout. Cancelling
-// returns huh.ErrUserAborted, the same error the huh pickers return.
-func runPicker(title string, labels []string, fields [][]string, query string) (int, error) {
-	m := newPicker(title, labels, fields, query, lipgloss.NewRenderer(os.Stderr))
+// chosen item. It draws on stderr: the shell hook evals stdout. noMatches, when
+// not empty, is a line shown under the no-matches message. Cancelling returns
+// huh.ErrUserAborted, the same error the huh pickers return.
+func runPicker(title string, labels []string, fields [][]string, query, noMatches string) (int, error) {
+	m := newPicker(title, labels, fields, query, noMatches, lipgloss.NewRenderer(os.Stderr))
 	final, err := tea.NewProgram(m, tea.WithOutput(os.Stderr)).Run()
 	if err != nil {
 		return 0, fmt.Errorf("picker: %w", err)
@@ -67,10 +77,11 @@ const pickerRows = 10
 // the items matching it ranked below, ↑/↓ to move, Enter to choose and Esc or
 // Ctrl-C to cancel.
 type picker struct {
-	title  string
-	labels []string
-	fields [][]string
-	input  textinput.Model
+	title     string
+	labels    []string
+	fields    [][]string
+	noMatches string // an extra line under the no-matches message, if any
+	input     textinput.Model
 
 	matches []int // indexes into labels, best first
 	cursor  int   // position in matches
@@ -84,7 +95,7 @@ type picker struct {
 	dim, highlight lipgloss.Style
 }
 
-func newPicker(title string, labels []string, fields [][]string, query string, r *lipgloss.Renderer) picker {
+func newPicker(title string, labels []string, fields [][]string, query, noMatches string, r *lipgloss.Renderer) picker {
 	in := textinput.New()
 	in.Prompt = "> "
 	in.PromptStyle = r.NewStyle().Bold(true)
@@ -99,6 +110,7 @@ func newPicker(title string, labels []string, fields [][]string, query string, r
 		title:     title,
 		labels:    labels,
 		fields:    fields,
+		noMatches: noMatches,
 		input:     in,
 		rows:      pickerRows,
 		dim:       r.NewStyle().Faint(true),
@@ -190,6 +202,9 @@ func (p picker) View() string {
 	b.WriteString(p.input.View() + p.dim.Render("  "+matchCount(len(p.matches))) + "\n")
 	if len(p.matches) == 0 {
 		b.WriteString(p.dim.Render("  no matches: change the search, or esc to cancel") + "\n")
+		if p.noMatches != "" {
+			b.WriteString(p.dim.Render("  "+p.noMatches) + "\n")
+		}
 	}
 	end := min(p.offset+p.rows, len(p.matches))
 	for pos := p.offset; pos < end; pos++ {

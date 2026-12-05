@@ -21,6 +21,7 @@ type picked struct {
 	names       []string
 	search      string
 	withSession bool
+	hint        syncHint
 }
 
 // stubPicker replaces pickRole: it records each call and chooses the profile
@@ -30,8 +31,8 @@ func stubPicker(t *testing.T, choose string) *[]picked {
 	old := pickRole
 	t.Cleanup(func() { pickRole = old })
 	var seen []picked
-	pickRole = func(roles []awsconfig.Profile, search string, withSession bool) (awsconfig.Profile, error) {
-		c := picked{search: search, withSession: withSession}
+	pickRole = func(roles []awsconfig.Profile, search string, withSession bool, hint syncHint) (awsconfig.Profile, error) {
+		c := picked{search: search, withSession: withSession, hint: hint}
 		for _, r := range roles {
 			c.names = append(c.names, r.Name)
 		}
@@ -75,7 +76,7 @@ func TestSwitchChecksTheProfileBlock(t *testing.T) {
 	// The picker hands back a row whose IDs differ from its block's.
 	old := pickRole
 	t.Cleanup(func() { pickRole = old })
-	pickRole = func([]awsconfig.Profile, string, bool) (awsconfig.Profile, error) {
+	pickRole = func([]awsconfig.Profile, string, bool, syncHint) (awsconfig.Profile, error) {
 		return awsconfig.Profile{Name: "acme-prod-Admin", SSOSession: "acme", AccountID: "999999999999", RoleName: "Other"}, nil
 	}
 	out, stderr, err := capture(t, use("acme", "prod"))
