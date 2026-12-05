@@ -682,6 +682,29 @@ func TestCompleteSessions(t *testing.T) {
 	}
 }
 
+func TestCompleteSessionsMixedCase(t *testing.T) {
+	writeConfig(t, mixedCaseSessions)
+	many := completeSessions(-1)
+	for toComplete, want := range map[string][]string{"ac": {"acme"}, "AC": {"ACme"}, "Ac": {"Acme"}} {
+		if got, _ := many(nil, nil, toComplete); !reflect.DeepEqual(got, want) {
+			t.Errorf("completeSessions(%q) = %q, want %q", toComplete, got, want)
+		}
+	}
+	if got, _ := many(nil, []string{"ACME"}, ""); !reflect.DeepEqual(got, []string{"beta"}) {
+		t.Errorf("after ACME: %q, want only beta", got)
+	}
+}
+
+func TestSessionCompletionCaseOnlyDifference(t *testing.T) {
+	writeConfig(t, mixedCaseSessions+"\n[sso-session acme]\nsso_start_url = https://a2.example/start\n")
+	if got, _ := completeSessions(-1)(nil, nil, "ac"); !reflect.DeepEqual(got, []string{"acme"}) {
+		t.Errorf("Acme and acme for ac: %q, want acme once", got)
+	}
+	if got, _ := completeFilter(nil, nil, "ac"); !reflect.DeepEqual(got, []string{"acme"}) {
+		t.Errorf("completeFilter, Acme and acme for ac: %q, want acme once", got)
+	}
+}
+
 func TestSyncArguments(t *testing.T) {
 	writeConfig(t, twoPortals)
 	acmeAPI, betaAPI, _ := stubAWS(t)

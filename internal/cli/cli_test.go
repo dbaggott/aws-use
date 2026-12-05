@@ -160,6 +160,25 @@ func TestCompleteFilterOneSession(t *testing.T) {
 	}
 }
 
+// mixedCaseSessions has a session whose name is not all lower case.
+const mixedCaseSessions = "[sso-session Acme]\nsso_start_url = https://a.example/start\n\n" +
+	"[sso-session beta]\nsso_start_url = https://b.example/start\n"
+
+func TestCompleteFilterMixedCaseSession(t *testing.T) {
+	writeConfig(t, mixedCaseSessions+
+		managedProfile("Acme-prod-Admin", "Acme", "111111111111", "prod", "Admin")+
+		managedProfile("beta-dev-Admin", "beta", "222222222222", "dev", "Admin"))
+
+	for toComplete, want := range map[string][]string{"ac": {"acme"}, "AC": {"ACme"}, "Ac": {"Acme"}} {
+		if got, _ := completeFilter(nil, nil, toComplete); !reflect.DeepEqual(got, want) {
+			t.Errorf("completeFilter(%q) = %q, want %q", toComplete, got, want)
+		}
+	}
+	if got, _ := completeFilter(nil, []string{"prod"}, "a"); !reflect.DeepEqual(got, []string{"acme", "admin"}) {
+		t.Errorf("after prod: %q, want the session holding it and its role", got)
+	}
+}
+
 func TestCompleteWord(t *testing.T) {
 	cases := []struct {
 		name, toComplete, want string

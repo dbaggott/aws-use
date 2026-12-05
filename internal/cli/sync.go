@@ -49,7 +49,8 @@ computes for a role: then sync sets its SSO keys and manages it from then on.`,
 }
 
 // completeSessions completes session names for a command taking up to max of
-// them (max < 0: any number), leaving out the ones already given.
+// them (max < 0: any number), leaving out the ones already given. A name
+// matches the typed prefix ignoring case (completeWord).
 func completeSessions(max int) cobra.CompletionFunc {
 	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		sessions, err := awsconfig.SSOSessions()
@@ -59,8 +60,8 @@ func completeSessions(max int) cobra.CompletionFunc {
 		var out []string
 		for _, s := range sessions {
 			given := slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(a, s.Name) })
-			if strings.HasPrefix(s.Name, toComplete) && !given {
-				out = append(out, s.Name)
+			if c, ok := completeWord(s.Name, toComplete); ok && !given && !slices.Contains(out, c) {
+				out = append(out, c)
 			}
 		}
 		return out, cobra.ShellCompDirectiveNoFileComp
