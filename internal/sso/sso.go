@@ -113,6 +113,12 @@ const refreshWindow = 15 * time.Minute
 // tests.
 var refreshTimeout = 10 * time.Second
 
+// expiredRefreshTimeout bounds the refresh of an expired token, or one within
+// expiryBuffer of expiry. It is longer than refreshTimeout because giving up
+// here leaves no working token, and costs a browser sign-in. Swapped out by
+// tests.
+var expiredRefreshTimeout = 30 * time.Second
+
 // now is time.Now, swapped out by tests.
 var now = time.Now
 
@@ -181,7 +187,7 @@ const (
 // it is refreshed with the cached refresh token, within refreshTimeout; a
 // refresh AWS refuses leaves the token Unrenewable, and any other failure
 // leaves it Cached. An expired token, or one within expiryBuffer of expiry, is
-// refreshed or there is NoToken.
+// refreshed within expiredRefreshTimeout or there is NoToken.
 // The cache is keyed by session name alone, so a cached token for another
 // start URL, left by a portal that once had the session's name, is not used.
 func SilentToken(ctx context.Context, sessionName, startURL, region string) (string, TokenSource) {
@@ -204,6 +210,8 @@ func SilentToken(ctx context.Context, sessionName, startURL, region string) (str
 		}
 		return t.AccessToken, Cached
 	}
+	ctx, cancel := context.WithTimeout(ctx, expiredRefreshTimeout)
+	defer cancel()
 	if tok, err := Refresh(ctx, sessionName, region); err == nil && tok != "" {
 		return tok, Refreshed
 	}

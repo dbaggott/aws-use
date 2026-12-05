@@ -44,8 +44,10 @@ func fakeAWS(t *testing.T, oidc *fakeOIDC, loginErr error) (clock time.Time, log
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	clock = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	oldNow, oldCreator, oldFlow, oldTimeout := now, newTokenCreator, loginFlow, refreshTimeout
-	t.Cleanup(func() { now, newTokenCreator, loginFlow, refreshTimeout = oldNow, oldCreator, oldFlow, oldTimeout })
+	oldNow, oldCreator, oldFlow, oldTimeout, oldExpiredTimeout := now, newTokenCreator, loginFlow, refreshTimeout, expiredRefreshTimeout
+	t.Cleanup(func() {
+		now, newTokenCreator, loginFlow, refreshTimeout, expiredRefreshTimeout = oldNow, oldCreator, oldFlow, oldTimeout, oldExpiredTimeout
+	})
 	now = func() time.Time { return clock }
 	newTokenCreator = func(aws.Config) tokenCreator { return oidc }
 	n := 0
@@ -110,13 +112,15 @@ func TestSilentToken(t *testing.T) {
 		{name: "under a minute left is refreshed", left: 30 * time.Second, wantToken: "new", wantSrc: Refreshed, wantCalls: 1},
 		{name: "under a minute left and refused is no token", left: 30 * time.Second, oidc: fakeOIDC{err: &oidctypes.InvalidGrantException{}}, wantSrc: NoToken, wantCalls: 1},
 		{name: "under a minute left and no refresh token is no token", left: 30 * time.Second, edit: noRefreshToken, wantSrc: NoToken},
+		{name: "under a minute left and a hung refresh is no token", left: 30 * time.Second, oidc: fakeOIDC{hang: true}, wantSrc: NoToken, wantCalls: 1},
 		{name: "expired and refreshed", left: -time.Hour, wantToken: "new", wantSrc: Refreshed, wantCalls: 1},
+		{name: "expired and a hung refresh is no token", left: -time.Hour, oidc: fakeOIDC{hang: true}, wantSrc: NoToken, wantCalls: 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			oidc := c.oidc
 			clock, _ := fakeAWS(t, &oidc, nil)
-			refreshTimeout = 20 * time.Millisecond
+			refreshTimeout, expiredRefreshTimeout = 20*time.Millisecond, 20*time.Millisecond
 			cacheToken(t, clock, c.left, c.edit)
 
 			tok, src := SilentToken(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1")
