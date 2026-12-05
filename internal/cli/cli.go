@@ -221,9 +221,10 @@ var acquireToken = sso.AcquireToken
 // every synced session (syncedSessions). It ranks the list's account/roles by
 // the remaining words and prompts unless they name one role outright, even when
 // they match none, so a typo is fixed in the picker. An empty list is an error,
-// and so, without a terminal, is any search not naming one role. Shared by the switch
-// and by `console`, so both match, rank and prompt identically. It also returns
-// those remaining words as the picker's search, for a picker reopened later.
+// and so, without a terminal, is any search not naming one role. Shared by the
+// switch and by `console`, so both match, rank and prompt identically. It also
+// returns those remaining words as the picker's search, for a picker reopened
+// later.
 func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, string, error) {
 	var listed []awsconfig.SSOSession
 	named, terms, ok := sessionWord(sessions, query)
