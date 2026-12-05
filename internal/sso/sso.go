@@ -259,13 +259,13 @@ func isHeadless(getenv func(string) string, goos string) bool {
 
 // loginDeviceCode signs in with a device code. With openBrowser false it only
 // prints the URL: on a headless machine a browser would open where the user
-// can't see it, or as a text browser over the terminal.
-func loginDeviceCode(ctx context.Context, sessionName, startURL, region string, openBrowser bool) (string, error) {
+// can't see it, or as a text browser over the terminal. Swapped out by tests.
+var loginDeviceCode = func(ctx context.Context, sessionName, startURL, region string, openBrowser bool) (string, error) {
 	cfg, err := clientConfig(region)
 	if err != nil {
 		return "", err
 	}
-	oidc := ssooidc.NewFromConfig(cfg)
+	oidc := newOIDCClient(cfg)
 
 	reg, err := oidc.RegisterClient(ctx, &ssooidc.RegisterClientInput{
 		ClientName: aws.String("aws-use"),
@@ -286,16 +286,8 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string, 
 		return "", fmt.Errorf("starting device authorization: %w", err)
 	}
 
-	url := aws.ToString(auth.VerificationUriComplete)
-	if openBrowser {
-		fmt.Fprintf(os.Stderr, "Opening %s\n", url)
-		fmt.Fprintf(os.Stderr, "If the browser does not open, visit it manually. Verification code: %s\n",
-			aws.ToString(auth.UserCode))
-		_ = browser.Open(url)
-	} else {
-		fmt.Fprintf(os.Stderr, "Visit %s in a browser to sign in. Verification code: %s\n",
-			url, aws.ToString(auth.UserCode))
-	}
+	promptDeviceCode(os.Stderr, browser.Open, aws.ToString(auth.VerificationUriComplete),
+		aws.ToString(auth.UserCode), openBrowser)
 
 	interval := time.Duration(auth.Interval) * time.Second
 	if interval <= 0 {
@@ -347,6 +339,18 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string, 
 			return "", ctx.Err()
 		}
 	}
+}
+
+// promptDeviceCode tells the user where to approve the sign-in and with which
+// code, and with openBrowser opens that URL with open as well.
+func promptDeviceCode(w io.Writer, open func(string) error, url, code string, openBrowser bool) {
+	if !openBrowser {
+		_, _ = fmt.Fprintf(w, "Visit %s in a browser to sign in. Verification code: %s\n", url, code)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "Opening %s\n", url)
+	_, _ = fmt.Fprintf(w, "If the browser does not open, visit it manually. Verification code: %s\n", code)
+	_ = open(url)
 }
 
 // Client is the part of the SSO API aws-use uses: discovery, the role check
@@ -561,7 +565,7 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 	if err != nil {
 		return "", err
 	}
-	oidc := ssooidc.NewFromConfig(cfg)
+	oidc := newOIDCClient(cfg)
 
 	reg, err := oidc.RegisterClient(ctx, &ssooidc.RegisterClientInput{
 		ClientName:   aws.String("aws-use"),
@@ -673,7 +677,12 @@ type tokenCreator interface {
 }
 
 // newTokenCreator returns the OIDC client Refresh uses. Swapped out by tests.
-var newTokenCreator = func(cfg aws.Config) tokenCreator { return ssooidc.NewFromConfig(cfg) }
+var newTokenCreator = func(cfg aws.Config) tokenCreator { return newOIDCClient(cfg) }
+
+// newOIDCClient builds every OIDC client, with the SDK's default retryer:
+// ssoRetryer is for Discover's burst of SSO calls, which sign-in and refresh
+// do not make.
+func newOIDCClient(cfg aws.Config) *ssooidc.Client { return ssooidc.NewFromConfig(cfg) }
 
 // Refresh mints a new access token from the cached refresh token (no browser)
 // and updates the cache. Errors if there's no usable refresh token.

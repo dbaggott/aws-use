@@ -11,7 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
-	"github.com/aws/aws-sdk-go-v2/service/ssooidc"
 )
 
 func TestNewClientRetriesAdaptively(t *testing.T) {
@@ -45,7 +44,7 @@ func TestOIDCClientKeepsDefaultRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newTokenCreator(cfg).(*ssooidc.Client).Options().Retryer
+	r := newOIDCClient(cfg).Options().Retryer
 	if _, ok := r.(*retry.Standard); !ok {
 		t.Fatalf("retryer is %T, want *retry.Standard", r)
 	}

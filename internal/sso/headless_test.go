@@ -2,6 +2,9 @@ package sso
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -67,6 +70,65 @@ func TestUseDeviceCode(t *testing.T) {
 			}
 			if notice := stderr.Len() > 0; notice != c.detected {
 				t.Errorf("notice printed = %v (%q), want %v", notice, stderr.String(), c.detected)
+			}
+		})
+	}
+}
+
+func TestPromptDeviceCode(t *testing.T) {
+	const url, code = "https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH", "ABCD-EFGH"
+	for _, openBrowser := range []bool{false, true} {
+		t.Run(fmt.Sprintf("openBrowser=%v", openBrowser), func(t *testing.T) {
+			var opened []string
+			open := func(u string) error { opened = append(opened, u); return nil }
+			var out bytes.Buffer
+			promptDeviceCode(&out, open, url, code, openBrowser)
+
+			want := 0
+			if openBrowser {
+				want = 1
+			}
+			if len(opened) != want {
+				t.Fatalf("opener called %d times (%v), want %d", len(opened), opened, want)
+			}
+			if openBrowser && opened[0] != url {
+				t.Errorf("opened %q, want %q", opened[0], url)
+			}
+			for _, s := range []string{url, code} {
+				if !strings.Contains(out.String(), s) {
+					t.Errorf("prompt %q does not contain %q", out.String(), s)
+				}
+			}
+		})
+	}
+}
+
+func TestLoginFlowOpensBrowserOnlyWhenAsked(t *testing.T) {
+	cases := []struct {
+		name        string
+		env         map[string]string
+		openBrowser bool
+	}{
+		{"headless check chose device code", map[string]string{"AWS_USE_DEVICE_AUTH": "", "SSH_TTY": "/dev/pts/0"}, false},
+		{"AWS_USE_DEVICE_AUTH chose device code", map[string]string{"AWS_USE_DEVICE_AUTH": "1"}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			old := loginDeviceCode
+			t.Cleanup(func() { loginDeviceCode = old })
+			var got []bool
+			loginDeviceCode = func(_ context.Context, _, _, _ string, openBrowser bool) (string, error) {
+				got = append(got, openBrowser)
+				return "token", nil
+			}
+			if _, err := loginFlow(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1"); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0] != c.openBrowser {
+				t.Errorf("loginDeviceCode openBrowser calls = %v, want [%v]", got, c.openBrowser)
 			}
 		})
 	}
