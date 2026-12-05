@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/match"
@@ -189,8 +190,9 @@ func runUse(ctx context.Context, query []string) error {
 		return err
 	}
 
-	fmt.Fprint(os.Stderr, rowHeader())
-	fmt.Fprint(os.Stderr, rowLine(true, session.Name, p.AccountName, p.AccountID, p.RoleName))
+	layout := newRowLayout(p)
+	fmt.Fprint(os.Stderr, layout.header())
+	fmt.Fprint(os.Stderr, layout.line(true, p))
 	recordUse(p)
 
 	// The shell hook captures stdout via command substitution, so a piped stdout
@@ -509,11 +511,12 @@ func runLs(ctx context.Context) error {
 	}
 
 	active := os.Getenv("AWS_PROFILE")
+	layout := newRowLayout(rows...)
 	if len(rows) > 0 {
-		fmt.Print(rowHeader())
+		fmt.Print(layout.header())
 	}
 	for _, r := range rows {
-		fmt.Print(rowLine(active != "" && r.Name == active, r.SSOSession, r.AccountName, r.AccountID, r.RoleName))
+		fmt.Print(layout.line(active != "" && r.Name == active, r))
 	}
 	return failed
 }
@@ -529,8 +532,9 @@ func runCurrent() error {
 		fmt.Println(profile) // not an SSO profile we can describe
 		return nil
 	}
-	fmt.Print(rowHeader())
-	fmt.Print(rowLine(true, info.SSOSession, info.AccountName, info.AccountID, info.RoleName))
+	layout := newRowLayout(info)
+	fmt.Print(layout.header())
+	fmt.Print(layout.line(true, info))
 	return nil
 }
 
@@ -558,13 +562,29 @@ func spin(title string, fn func() error) error {
 	}
 }
 
-// rowFormat is the shared column layout used by `ls`, `current`, and the switch
-// confirmation: marker, session, account, role, note.
-const rowFormat = "%s %-10s  %-36s  %s%s\n"
+// rowLayout is the column layout shared by `ls`, `current`, the switch
+// confirmation and `console`: marker, session, account, role, note. The session
+// and account columns are as wide as the longest value in the rows shown, so a
+// long name widens its column rather than pushing the rest out of line.
+type rowLayout struct{ session, account int }
 
-// rowHeader is the column header printed above every row-format output.
-func rowHeader() string {
-	return fmt.Sprintf(rowFormat, " ", "SESSION", "ACCOUNT", "ROLE", "")
+// newRowLayout sizes the columns to fit rows and the header words.
+func newRowLayout(rows ...awsconfig.Profile) rowLayout {
+	l := rowLayout{session: len("SESSION"), account: len("ACCOUNT")}
+	for _, r := range rows {
+		l.session = max(l.session, utf8.RuneCountInString(r.SSOSession))
+		l.account = max(l.account, utf8.RuneCountInString(accountCell(r.AccountName, r.AccountID)))
+	}
+	return l
+}
+
+func (l rowLayout) format(marker, session, account, role, note string) string {
+	return fmt.Sprintf("%s %-*s  %-*s  %s%s\n", marker, l.session, session, l.account, account, role, note)
+}
+
+// header is the column header printed above the rows.
+func (l rowLayout) header() string {
+	return l.format(" ", "SESSION", "ACCOUNT", "ROLE", "")
 }
 
 // accountCell combines the account name and id into one column — "name (id)", or
@@ -588,14 +608,14 @@ func expiryNote(session string) string {
 	}
 }
 
-// rowLine renders one account/role line. The active row gets a "*" marker and an
+// line renders one account/role row. The active row gets a "*" marker and an
 // expiry note.
-func rowLine(active bool, session, accountName, accountID, role string) string {
+func (l rowLayout) line(active bool, p awsconfig.Profile) string {
 	marker, note := " ", ""
 	if active {
-		marker, note = "*", expiryNote(session)
+		marker, note = "*", expiryNote(p.SSOSession)
 	}
-	return fmt.Sprintf(rowFormat, marker, session, accountCell(accountName, accountID), role, note)
+	return l.format(marker, p.SSOSession, accountCell(p.AccountName, p.AccountID), p.RoleName, note)
 }
 
 // humanDuration renders a positive duration as e.g. "3h42m" or "42m" (or "<1m"),

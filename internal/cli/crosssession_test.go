@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
@@ -98,6 +99,24 @@ func TestRoleLabels(t *testing.T) {
 	}
 	if l := roleLabels(two[:1], false)[0]; strings.HasPrefix(l, "acme ") || !strings.HasPrefix(l, "acme-prod ") {
 		t.Errorf("one session: row %q", l)
+	}
+}
+
+func TestRoleLabelsAlign(t *testing.T) {
+	for _, withSession := range []bool{true, false} {
+		labels := roleLabels(alignmentRows, withSession)
+		// The role is the last column, so it starts where the rest of the row ends.
+		roleAt := func(i int) int {
+			return utf8.RuneCountInString(strings.TrimSuffix(labels[i], alignmentRows[i].RoleName))
+		}
+		for i, l := range labels {
+			if roleAt(i) != roleAt(0) {
+				t.Errorf("withSession=%v: role column at %d in %q, at %d in %q", withSession, roleAt(i), l, roleAt(0), labels[0])
+			}
+			if got := columnStart(l, alignmentRows[i].AccountID); got != columnStart(labels[0], alignmentRows[0].AccountID) {
+				t.Errorf("withSession=%v: id column at %d in %q", withSession, got, l)
+			}
+		}
 	}
 }
 

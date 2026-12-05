@@ -109,8 +109,9 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 	// No active marker or expiry note here, unlike `ls`/`current`: the console
 	// signs in through the browser's own portal session, so the CLI token's
 	// expiry says nothing about whether this link will work.
-	fmt.Fprint(os.Stderr, rowHeader())
-	fmt.Fprint(os.Stderr, rowLine(false, session.Name, ar.AccountName, ar.AccountID, ar.RoleName))
+	layout := newRowLayout(ar)
+	fmt.Fprint(os.Stderr, layout.header())
+	fmt.Fprint(os.Stderr, layout.line(false, ar))
 	fmt.Fprintf(os.Stderr, "opening %s\n", link)
 	if err := browser.Open(link); err != nil {
 		return fmt.Errorf("opening a browser: %w — open the URL above by hand, or re-run with --print", err)
