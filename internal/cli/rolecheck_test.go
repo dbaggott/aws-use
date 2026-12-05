@@ -304,3 +304,32 @@ func TestConsoleOnAGoneRole(t *testing.T) {
 		t.Errorf("picker calls %+v", *seen)
 	}
 }
+
+func TestSearchMatchingNothing(t *testing.T) {
+	for name, cmd := range map[string]func() error{"switch": use("prdo"), "console": consoleCmd("prdo")} {
+		t.Run(name, func(t *testing.T) {
+			t.Run("terminal", func(t *testing.T) {
+				syncedAPIs(t)
+				interactive = func() bool { return true }
+				seen := stubPicker(t, "acme-prod-Admin")
+				if _, stderr, err := capture(t, cmd); err != nil {
+					t.Fatalf("%v\n%s", err, stderr)
+				}
+				if len(*seen) != 1 || (*seen)[0].search != "prdo" || len((*seen)[0].names) != 3 {
+					t.Errorf("picker calls %+v, want one with every role and the search typed", *seen)
+				}
+			})
+			t.Run("no terminal", func(t *testing.T) {
+				syncedAPIs(t)
+				seen := stubPicker(t, "acme-prod-Admin")
+				_, _, err := capture(t, cmd)
+				if err == nil || !strings.Contains(err.Error(), `matches "prdo"`) {
+					t.Errorf("err %v, want no match", err)
+				}
+				if len(*seen) != 0 {
+					t.Errorf("a picker opened: %+v", *seen)
+				}
+			})
+		})
+	}
+}
