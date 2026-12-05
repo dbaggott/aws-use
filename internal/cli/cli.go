@@ -221,7 +221,7 @@ var acquireToken = sso.AcquireToken
 // every synced session (syncedSessions). It ranks the list's account/roles by
 // the remaining words and prompts unless they name one role outright, even when
 // they match none, so a typo is fixed in the picker. An empty list is an error,
-// and so, without a terminal, are words matching no role. Shared by the switch
+// and so, without a terminal, is any search not naming one role. Shared by the switch
 // and by `console`, so both match, rank and prompt identically. It also returns
 // those remaining words as the picker's search, for a picker reopened later.
 func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, string, error) {
@@ -256,6 +256,8 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 	var p awsconfig.Profile
 	if i, ok := match.Unambiguous(results); ok {
 		p = roles[i]
+	} else if !interactive() {
+		return awsconfig.SSOSession{}, awsconfig.Profile{}, search, ambiguous(roles, results, search)
 	} else if p, err = pickRole(roles, search, withSession, hint); err != nil {
 		return awsconfig.SSOSession{}, awsconfig.Profile{}, search, err
 	}
@@ -265,6 +267,27 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 		}
 	}
 	return awsconfig.SSOSession{}, p, search, fmt.Errorf("profile %s is in session %q, which was not listed", p.Name, p.SSOSession)
+}
+
+// maxListed is how many matches ambiguous names before summing up the rest.
+const maxListed = 10
+
+// ambiguous is the error, without a terminal, when search does not name one
+// of roles outright: it lists the profiles of results in rank order.
+func ambiguous(roles []awsconfig.Profile, results []match.Result, search string) error {
+	if search == "" {
+		return errors.New("choosing an account/role needs a terminal; pass words that name one")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%q matches %d account/roles; add words to pick one:", search, len(results))
+	for i, r := range results {
+		if i == maxListed {
+			fmt.Fprintf(&b, "\n  … and %d more", len(results)-maxListed)
+			break
+		}
+		fmt.Fprintf(&b, "\n  %s", roles[r.Index].Name)
+	}
+	return errors.New(b.String())
 }
 
 // noMatch is the error when no account/role in the named sessions matches

@@ -55,6 +55,7 @@ func switchTo(t *testing.T, want string, query ...string) {
 
 func TestPickerOrderFollowsFrecency(t *testing.T) {
 	syncedAPIs(t)
+	interactive = func() bool { return true }
 	stopClock(t)
 	switchTo(t, "beta-prod-Admin", "beta", "admin")
 	switchTo(t, "beta-prod-Admin", "beta", "admin")
@@ -127,6 +128,7 @@ func TestOrderRolesWithoutHistory(t *testing.T) {
 
 func TestGoneRoleRepickOrderAndUse(t *testing.T) {
 	acmeAPI, _, _ := syncedAPIs(t)
+	interactive = func() bool { return true }
 	stopClock(t)
 	// The re-sync brings in acme-dev, which sorts ahead of acme-prod.
 	acmeAPI.grant("222222222222", "acme-dev", "Dev")
@@ -172,6 +174,7 @@ func TestBadHistoryNeverBlocksASwitch(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			syncedAPIs(t)
+			interactive = func() bool { return true }
 			stopClock(t)
 			path, err := usage.Path()
 			if err != nil {

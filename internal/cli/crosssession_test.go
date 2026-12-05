@@ -26,6 +26,7 @@ func tokensFor(t *testing.T) *[]string {
 
 func TestSwitchListsEverySession(t *testing.T) {
 	acmeAPI, betaAPI, tr := syncedAPIs(t)
+	interactive = func() bool { return true }
 	// Listing needs no token: only the chosen role's session gets one.
 	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		t.Errorf("asked %s for a token before the pick", session)
@@ -53,6 +54,7 @@ func TestSwitchListsEverySession(t *testing.T) {
 
 func TestSwitchWordsAcrossSessions(t *testing.T) {
 	syncedAPIs(t)
+	interactive = func() bool { return true }
 	seen := stubPicker(t, "")
 	if _, _, err := capture(t, use("prod")); err == nil {
 		t.Error("cancelled picker: no error")
@@ -206,6 +208,7 @@ func TestSwitchSyncsUnsyncedSessionsFirst(t *testing.T) {
 
 func TestConsoleListsEverySessionWithoutSigningIn(t *testing.T) {
 	_, _, tr := syncedAPIs(t)
+	interactive = func() bool { return true }
 	// beta is logged out; stubAWS fails the test on a browser sign-in.
 	silentToken = func(_ context.Context, session, _, _ string) (string, sso.TokenSource) {
 		if session == "beta" {
@@ -232,6 +235,7 @@ func TestConsoleListsEverySessionWithoutSigningIn(t *testing.T) {
 
 func TestGoneRoleRepicksInItsSessionOnly(t *testing.T) {
 	acmeAPI, _, tr := syncedAPIs(t)
+	interactive = func() bool { return true }
 	acmeAPI.revoke("111111111111", "ReadOnly")
 	seen := stubPicker(t, "acme-prod-Admin")
 
@@ -270,6 +274,7 @@ func TestSessionFieldWithOneSessionHoldingRoles(t *testing.T) {
 
 func TestGoneRoleRepickMatchesSessions(t *testing.T) {
 	acmeAPI, _ := corpInAcme(t)
+	interactive = func() bool { return true }
 	acmeAPI.revoke("111111111111", "ReadOnly")
 	seen := stubPicker(t, "corp-prod-Admin")
 	out, stderr, err := capture(t, use("acm", "readonly"))

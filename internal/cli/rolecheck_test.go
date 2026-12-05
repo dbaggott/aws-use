@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,7 @@ func TestSwitchMakesOneSSOCall(t *testing.T) {
 
 func TestSwitchChecksTheProfileBlock(t *testing.T) {
 	acmeAPI, _, tr := syncedAPIs(t)
+	interactive = func() bool { return true }
 	// The picker hands back a row whose IDs differ from its block's.
 	old := pickRole
 	t.Cleanup(func() { pickRole = old })
@@ -94,6 +96,7 @@ func TestSwitchChecksTheProfileBlock(t *testing.T) {
 
 func TestSwitchToAGoneRole(t *testing.T) {
 	acmeAPI, _, tr := syncedAPIs(t)
+	interactive = func() bool { return true }
 	acmeAPI.revoke("111111111111", "ReadOnly")
 	seen := stubPicker(t, "acme-prod-Admin")
 
@@ -162,6 +165,7 @@ func TestSwitchToALostAccount(t *testing.T) {
 
 func TestSwitchToAGoneRoleCancelled(t *testing.T) {
 	acmeAPI, _, _ := syncedAPIs(t)
+	interactive = func() bool { return true }
 	acmeAPI.revoke("111111111111", "ReadOnly")
 	stubPicker(t, "")
 	out, _, err := capture(t, use("acme", "prod", "readonly"))
@@ -322,6 +326,7 @@ func TestConsoleChecksOnlyWithASilentToken(t *testing.T) {
 
 func TestConsoleOnAGoneRole(t *testing.T) {
 	acmeAPI, _, _ := syncedAPIs(t)
+	interactive = func() bool { return true }
 	acmeAPI.revoke("111111111111", "ReadOnly")
 	seen := stubPicker(t, "acme-prod-Admin")
 	t.Setenv("AWS_PROFILE", "acme-prod-ReadOnly")
@@ -366,6 +371,103 @@ func TestSearchMatchingNothing(t *testing.T) {
 					t.Errorf("a picker opened: %+v", *seen)
 				}
 			})
+		})
+	}
+}
+
+// noPicker replaces pickRole with one that fails the test if called.
+func noPicker(t *testing.T) {
+	t.Helper()
+	old := pickRole
+	t.Cleanup(func() { pickRole = old })
+	pickRole = func(_ []awsconfig.Profile, search string, _ bool, _ syncHint) (awsconfig.Profile, error) {
+		t.Errorf("a picker opened on %q without a terminal", search)
+		return awsconfig.Profile{}, huh.ErrUserAborted
+	}
+}
+
+func TestSearchMatchingSeveralWithoutATerminal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		words []string
+		want  string
+	}{
+		"tie": {[]string{"admin"},
+			`"admin" matches 2 account/roles; add words to pick one:` + "\n  acme-prod-Admin\n  beta-prod-Admin"},
+		// "apd" abbreviates acme-prod, which has two roles.
+		"abbreviation": {[]string{"apd"},
+			`"apd" matches 2 account/roles; add words to pick one:` + "\n  acme-prod-Admin\n  acme-prod-ReadOnly"},
+	} {
+		for cmdName, cmd := range map[string]func() error{"switch": use(tc.words...), "console": consoleCmd(tc.words...)} {
+			t.Run(name+"/"+cmdName, func(t *testing.T) {
+				syncedAPIs(t)
+				noPicker(t)
+				out, _, err := capture(t, cmd)
+				if err == nil || err.Error() != tc.want || out != "" {
+					t.Errorf("%q, %v\nwant error:\n%s", out, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestSearchMatchingManyWithoutATerminal(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, _, _ := stubAWS(t)
+	var roles []string
+	for i := range 12 {
+		roles = append(roles, fmt.Sprintf("Role%02d", i))
+	}
+	acmeAPI.grant("111111111111", "acme-prod", roles...)
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	noPicker(t)
+	_, _, err := capture(t, use("prod"))
+	want := `"prod" matches 12 account/roles; add words to pick one:`
+	for _, r := range roles[:10] {
+		want += "\n  acme-prod-" + r
+	}
+	want += "\n  … and 2 more"
+	if err == nil || err.Error() != want {
+		t.Errorf("err %v\nwant:\n%s", err, want)
+	}
+}
+
+func TestNoWordsWithoutATerminal(t *testing.T) {
+	syncedAPIs(t)
+	noPicker(t)
+	out, _, err := capture(t, use())
+	if err == nil || err.Error() != "choosing an account/role needs a terminal; pass words that name one" || out != "" {
+		t.Errorf("switch: %q, %v", out, err)
+	}
+}
+
+func TestSearchNamingOneWithoutATerminal(t *testing.T) {
+	syncedAPIs(t)
+	noPicker(t)
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {
+		t.Errorf("switch: %q, %v\n%s", out, err, stderr)
+	}
+}
+
+func TestGoneRoleWithoutATerminal(t *testing.T) {
+	for name, cmd := range map[string]func() error{"switch": use("acme", "prod", "readonly"), "console": consoleCmd("acme", "prod", "readonly")} {
+		t.Run(name, func(t *testing.T) {
+			acmeAPI, _, tr := syncedAPIs(t)
+			acmeAPI.revoke("111111111111", "ReadOnly")
+			noPicker(t)
+			out, stderr, err := capture(t, cmd)
+			want := "ReadOnly in acme-prod (111111111111) is no longer assigned to you; run aws-use in a terminal to pick another"
+			if err == nil || err.Error() != want || out != "" {
+				t.Errorf("%q, %v, want error %q\n%s", out, err, want, stderr)
+			}
+			if !strings.Contains(stderr, "aws-use: ReadOnly in acme-prod (111111111111) is no longer assigned to you; re-syncing acme") {
+				t.Errorf("stderr doesn't say the role is gone:\n%s", stderr)
+			}
+			if _, ok := awsconfig.ProfileInfo("acme-prod-ReadOnly"); ok || tr.listAccounts != 1 {
+				t.Errorf("re-synced %d sessions, gone role's block removed %v; want acme re-synced", tr.listAccounts, !ok)
+			}
 		})
 	}
 }
