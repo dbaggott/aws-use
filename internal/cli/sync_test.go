@@ -925,6 +925,97 @@ func TestUnsyncedSession(t *testing.T) {
 	if !strings.Contains(stderr, "`aws-use sync beta`") {
 		t.Errorf("ls stderr doesn't name beta:\n%s", stderr)
 	}
+
+	// A session word naming the never-synced session fails as the switch does.
+	out, _, err = capture(t, lsFilter("beta"))
+	if err == nil || err.Error() != notSynced(awsconfig.SSOSession{Name: "beta"}).Error() || out != "" {
+		t.Errorf("ls beta: %q, %v", out, err)
+	}
+	// A session word naming a synced session leaves the never-synced one out
+	// of it: no report, no failure, and no match is reported as no match.
+	out, stderr, err = capture(t, lsFilter("acme", "prod"))
+	if err != nil || !strings.Contains(out, "acme-prod (111111111111)") || strings.Contains(stderr, "beta") {
+		t.Errorf("ls acme prod: %q, %q, %v", out, stderr, err)
+	}
+	out, _, err = capture(t, lsFilter("acme", "zzz"))
+	if err == nil || err.Error() != `no account/role matches "acme zzz"` || out != "" {
+		t.Errorf("ls acme zzz: %q, %v", out, err)
+	}
+	// Without a session word, the never-synced session might have held the
+	// match, so its error wins.
+	out, _, err = capture(t, lsFilter("zzz"))
+	if err == nil || !strings.Contains(err.Error(), "left out sessions never synced: beta") || out != "" {
+		t.Errorf("ls zzz: %q, %v", out, err)
+	}
 }
 
-func ls() error { return runLs(context.Background()) }
+func ls() error { return runLs(context.Background(), nil) }
+
+// lsFilter runs `ls` with filter words.
+func lsFilter(filter ...string) func() error {
+	return func() error { return runLs(context.Background(), filter) }
+}
+
+func TestLsFilter(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, betaAPI, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-sandbox", "Admin", "ReadOnly")
+	acmeAPI.grant("222222222222", "sbx", "Admin")
+	betaAPI.grant("333333333333", "beta-prod", "Admin")
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	all, _, err := capture(t, ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// cells is out's lines split into cells, so a filtered list whose columns
+	// are sized to fewer rows compares equal to the same rows of the full one.
+	cells := func(out string) [][]string {
+		var lines [][]string
+		for _, l := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+			lines = append(lines, strings.Fields(l))
+		}
+		return lines
+	}
+	// rowsWith is the unfiltered output's header and its rows holding every
+	// one of words, in its order.
+	rowsWith := func(words ...string) [][]string {
+		lines := cells(all)
+		want := lines[:1]
+		for _, l := range lines[1:] {
+			row := strings.Join(l, " ")
+			if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(row, w) }) {
+				want = append(want, l)
+			}
+		}
+		return want
+	}
+
+	cases := []struct {
+		name   string
+		filter []string
+		want   [][]string
+	}{
+		{"a word", []string{"admin"}, rowsWith("Admin")},
+		// "sbx" matches sbx exactly and abbreviates acme-sandbox, which ranks
+		// it lower; ls keeps the catalog's order regardless.
+		{"catalog order, not rank", []string{"sbx"}, rowsWith("acme")},
+		{"a session word and a word", []string{"beta", "admin"}, rowsWith("beta-prod")},
+		{"a session word alone", []string{"BETA"}, rowsWith("beta-prod")},
+	}
+	for _, c := range cases {
+		out, stderr, err := capture(t, lsFilter(c.filter...))
+		if err != nil {
+			t.Errorf("%s: %v\n%s", c.name, err, stderr)
+		}
+		if got := cells(out); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: ls %q printed %q, want %q", c.name, c.filter, got, c.want)
+		}
+	}
+
+	out, _, err := capture(t, lsFilter("acme", "zzz"))
+	if err == nil || err.Error() != `no account/role matches "acme zzz"` || out != "" {
+		t.Errorf("no match: %q, %v; want no stdout and the no-match error", out, err)
+	}
+}

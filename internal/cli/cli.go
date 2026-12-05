@@ -75,6 +75,7 @@ taken; "aws-use shellenv --no-alias" leaves the alias out.`,
   aws-use dnbg admin      jump to the dnbg session's admin role
   aws-use sync            refresh the catalog of accounts/roles from AWS
   aws-use ls              list every account/role you can assume
+  aws-use ls prod         list only the accounts/roles matching "prod"
   aws-use console         open the AWS console for the account/role you're on`,
 		Version:           Version,
 		SilenceUsage:      true,
@@ -101,11 +102,12 @@ taken; "aws-use shellenv --no-alias" leaves the alias out.`,
 			RunE:   func(cmd *cobra.Command, args []string) error { return runUse(cmd.Context(), args) },
 		},
 		&cobra.Command{
-			Use:     "ls",
-			Short:   "List every account/role you can assume",
-			GroupID: "core",
-			Args:    cobra.NoArgs,
-			RunE:    func(cmd *cobra.Command, args []string) error { return runLs(cmd.Context()) },
+			Use:               "ls [filter...]",
+			Short:             "List every account/role you can assume, or those matching filter words",
+			GroupID:           "core",
+			Args:              cobra.ArbitraryArgs,
+			ValidArgsFunction: completeFilter,
+			RunE:              func(cmd *cobra.Command, args []string) error { return runLs(cmd.Context(), args) },
 		},
 		newSyncCmd(),
 		&cobra.Command{
@@ -472,30 +474,46 @@ func currentFirst(roles []awsconfig.Profile) {
 // and makes `ls` exit non-zero; one whose sign-in is declined, now or earlier,
 // is left out too. Without a terminal it syncs nothing: a session never synced
 // is named on stderr, left out, and makes `ls` exit non-zero.
-func runLs(ctx context.Context) error {
+//
+// Filter words limit the list to the rows the switch would match, in catalog
+// order. A session word lists that session alone, which is synced first if it
+// never has been, as ensureSynced does, leaving the other sessions untouched.
+// The rest match as match.Rank matches them. Words leaving no row are an
+// error, unless a session was left out, whose rows they might have matched.
+func runLs(ctx context.Context, filter []string) error {
 	sessions, err := portals(ctx)
 	if err != nil {
 		return err
 	}
-	unsynced := neverSynced(sessions)
+	withSession := len(sessions) > 1
+	named, terms, byName := sessionWord(sessions, filter)
+	synced := map[string]bool{}
 	var failed error
-	switch {
-	case len(unsynced) == 0:
-	case interactive():
-		// The sync reports each session's outcome on stderr.
-		if sessions, failed, err = syncNeverSynced(ctx, sessions); err != nil {
+	if byName {
+		s, err := ensureSynced(ctx, named)
+		if err != nil {
 			return err
 		}
-	default:
-		for _, s := range unsynced {
-			reportNotSynced(s)
+		synced[s.Name] = true
+	} else {
+		unsynced := neverSynced(sessions)
+		switch {
+		case len(unsynced) == 0:
+		case interactive():
+			// The sync reports each session's outcome on stderr.
+			if sessions, failed, err = syncNeverSynced(ctx, sessions); err != nil {
+				return err
+			}
+		default:
+			for _, s := range unsynced {
+				reportNotSynced(s)
+			}
+			failed = fmt.Errorf("left out sessions never synced: %s", strings.Join(sessionNames(unsynced), ", "))
 		}
-		failed = fmt.Errorf("left out sessions never synced: %s", strings.Join(sessionNames(unsynced), ", "))
-	}
-	synced := map[string]bool{}
-	for _, s := range sessions {
-		if s.Synced != "" {
-			synced[s.Name] = true
+		for _, s := range sessions {
+			if s.Synced != "" {
+				synced[s.Name] = true
+			}
 		}
 	}
 
@@ -507,6 +525,25 @@ func runLs(ctx context.Context) error {
 	for _, p := range all {
 		if synced[p.SSOSession] {
 			rows = append(rows, p)
+		}
+	}
+	if len(filter) > 0 {
+		search := strings.Join(terms, " ")
+		var keep []int
+		for _, r := range match.Rank(roleFields(rows, withSession), search) {
+			keep = append(keep, r.Index)
+		}
+		slices.Sort(keep)
+		matched := make([]awsconfig.Profile, len(keep))
+		for i, k := range keep {
+			matched[i] = rows[k]
+		}
+		rows = matched
+		if len(rows) == 0 {
+			if failed != nil {
+				return failed
+			}
+			return fmt.Errorf("no account/role matches %q", strings.Join(filter, " "))
 		}
 	}
 
