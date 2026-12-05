@@ -15,7 +15,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
-	oidctypes "github.com/aws/aws-sdk-go-v2/service/ssooidc/types"
 )
 
 // LogoutClient is the part of the SSO API logout uses.
@@ -87,11 +86,8 @@ func endSession(ctx context.Context, newClient func(region string) (LogoutClient
 	if !unexpired(t) {
 		var err error
 		token, err = refresh(ctx, sessionName, region)
-		var invalidGrant *oidctypes.InvalidGrantException
-		var expired *oidctypes.ExpiredTokenException
-		var invalidClient *oidctypes.InvalidClientException
 		switch {
-		case errors.Is(err, errNoRefreshToken), errors.As(err, &invalidGrant), errors.As(err, &expired), errors.As(err, &invalidClient):
+		case refused(err):
 			return nil
 		case err != nil:
 			return err

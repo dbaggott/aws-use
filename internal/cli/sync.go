@@ -269,7 +269,7 @@ var (
 // hold up the rest of the sync.
 func signIn(ctx context.Context, s awsconfig.SSOSession) (token, how string, err error) {
 	switch tok, src := silentToken(ctx, s.Name, s.StartURL, s.Region); src {
-	case sso.Cached:
+	case sso.Cached, sso.Unrenewable:
 		return tok, "signed in (cached token)", nil
 	case sso.Refreshed:
 		return tok, "signed in (token refreshed)", nil

@@ -72,8 +72,7 @@ func cachePath(sessionName string) string {
 	return filepath.Join(cacheDir(), hex.EncodeToString(sum[:])+".json")
 }
 
-// ValidToken returns a non-expired cached access token for the session, if one
-// exists (left by this tool, the AWS CLI, or anything else).
+// loadToken reads the session's token cache, if it has one.
 func loadToken(sessionName string) (cachedToken, bool) {
 	b, err := os.ReadFile(cachePath(sessionName))
 	if err != nil {
@@ -86,20 +85,43 @@ func loadToken(sessionName string) (cachedToken, bool) {
 	return t, true
 }
 
+// ValidToken returns a non-expired cached access token for the session, if one
+// exists (left by this tool, the AWS CLI, or anything else).
 func ValidToken(sessionName string) (string, bool) {
 	t, ok := loadToken(sessionName)
-	if !ok || t.AccessToken == "" {
-		return "", false
-	}
-	exp, err := time.Parse(time.RFC3339, t.ExpiresAt)
-	if err != nil {
-		return "", false
-	}
-	// Small buffer so we don't hand back a token about to expire mid-operation.
-	if time.Now().Add(1 * time.Minute).After(exp) {
+	if !ok || !usable(t) {
 		return "", false
 	}
 	return t.AccessToken, true
+}
+
+// expiryBuffer is how much life a token needs left to be handed out, so it
+// doesn't expire mid-operation.
+const expiryBuffer = 1 * time.Minute
+
+// refreshWindow is how close to expiry a cached token is refreshed early, the
+// AWS CLI's own window. A refresh refused this early is an ended portal
+// session, found while the token still works.
+const refreshWindow = 15 * time.Minute
+
+// refreshTimeout bounds an early refresh, so a hung network delays a command by
+// this much at most before it goes on with the cached token. Swapped out by
+// tests.
+var refreshTimeout = 10 * time.Second
+
+// now is time.Now, swapped out by tests.
+var now = time.Now
+
+// expiresWithin reports whether t has an access token that expires within d,
+// or none that can be read.
+func expiresWithin(t cachedToken, d time.Duration) bool {
+	exp, err := time.Parse(time.RFC3339, t.ExpiresAt)
+	return t.AccessToken == "" || err != nil || now().Add(d).After(exp)
+}
+
+// usable is whether t can be handed out: it has more than expiryBuffer left.
+func usable(t cachedToken) bool {
+	return !expiresWithin(t, expiryBuffer)
 }
 
 // TokenExpiry returns the cached token's expiry for a session and whether a
@@ -128,14 +150,13 @@ func writeToken(sessionName string, t cachedToken) error {
 	return atomicfile.Write(cachePath(sessionName), b, 0o600)
 }
 
-// Login runs the device-authorization flow against the session's start URL,
-// opens the browser for the user to approve, and writes the token cache. It
-// returns the fresh access token.
-// AcquireToken returns a usable access token for a session: a still-valid cached
-// token, else a silent refresh with the cached refresh token, else an
-// interactive login.
+// AcquireToken returns a usable access token for a session: a cached or
+// silently refreshed one, else an interactive login. A token that still works
+// but can't be renewed signs in too, since the user is at the keyboard now and
+// would otherwise hit the ended session in the middle of their work.
 func AcquireToken(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	if tok, src := SilentToken(ctx, sessionName, startURL, region); src != NoToken {
+	switch tok, src := SilentToken(ctx, sessionName, startURL, region); src {
+	case Cached, Refreshed:
 		return tok, nil
 	}
 	return Login(ctx, sessionName, startURL, region)
@@ -145,21 +166,39 @@ func AcquireToken(ctx context.Context, sessionName, startURL, region string) (st
 type TokenSource int
 
 const (
-	NoToken   TokenSource = iota // none without a browser sign-in
-	Cached                       // a still-valid cached token
-	Refreshed                    // minted from the cached refresh token
+	NoToken     TokenSource = iota // none without a browser sign-in
+	Cached                         // a still-valid cached token
+	Refreshed                      // minted from the cached refresh token
+	Unrenewable                    // a still-valid cached token whose portal session has ended
 )
 
-// SilentToken returns a usable access token for a session without a browser:
-// a still-valid cached token, else a refresh with the cached refresh token.
+// SilentToken returns a usable access token for a session without a browser.
+// A cached token with refreshWindow or more left is used as it is. With less,
+// it is refreshed with the cached refresh token, within refreshTimeout; a
+// refresh AWS refuses leaves the token Unrenewable, and any other failure
+// leaves it Cached. An expired token, or one within expiryBuffer of expiry, is
+// refreshed or there is NoToken.
 // The cache is keyed by session name alone, so a cached token for another
 // start URL, left by a portal that once had the session's name, is not used.
 func SilentToken(ctx context.Context, sessionName, startURL, region string) (string, TokenSource) {
-	if t, ok := loadToken(sessionName); ok && t.StartURL != "" && !SameStartURL(t.StartURL, startURL) {
+	t, ok := loadToken(sessionName)
+	if ok && t.StartURL != "" && !SameStartURL(t.StartURL, startURL) {
 		return "", NoToken
 	}
-	if tok, ok := ValidToken(sessionName); ok {
-		return tok, Cached
+	if ok && !expiresWithin(t, refreshWindow) {
+		return t.AccessToken, Cached
+	}
+	if ok && usable(t) {
+		ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+		defer cancel()
+		tok, err := Refresh(ctx, sessionName, region)
+		switch {
+		case err == nil && tok != "":
+			return tok, Refreshed
+		case refused(err):
+			return t.AccessToken, Unrenewable
+		}
+		return t.AccessToken, Cached
 	}
 	if tok, err := Refresh(ctx, sessionName, region); err == nil && tok != "" {
 		return tok, Refreshed
@@ -171,9 +210,14 @@ func SilentToken(ctx context.Context, sessionName, startURL, region string) (str
 // local browser + 127.0.0.1 callback) by default; set AWS_USE_DEVICE_AUTH to use
 // the device-authorization flow instead, which suits headless/remote shells.
 func Login(ctx context.Context, sessionName, startURL, region string) (string, error) {
-	// The browser comes up over the terminal, so say which portal it is for
-	// before it does.
-	fmt.Fprintf(os.Stderr, "%s: signing in (%s)\n", sessionName, startURL)
+	// The browser comes up over the terminal, so say which portal it is for,
+	// and why, before it does.
+	fmt.Fprintf(os.Stderr, "%s: no valid SSO session; signing in (%s)\n", sessionName, startURL)
+	return loginFlow(ctx, sessionName, startURL, region)
+}
+
+// loginFlow runs the interactive sign-in Login announces. Swapped out by tests.
+var loginFlow = func(ctx context.Context, sessionName, startURL, region string) (string, error) {
 	if os.Getenv("AWS_USE_DEVICE_AUTH") != "" {
 		return loginDeviceCode(ctx, sessionName, startURL, region)
 	}
@@ -547,22 +591,40 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 }
 
 // errNoRefreshToken is Refresh's error when the cache holds no refresh token,
-// or no client registration to use one with.
+// or no unexpired client registration to use one with.
 var errNoRefreshToken = errors.New("no refresh token")
+
+// refused reports whether a Refresh error means the session is over: there is
+// nothing to refresh with, or AWS refused the refresh token or the client.
+// Any other error, such as the network's, says nothing about the session.
+func refused(err error) bool {
+	var invalidGrant *oidctypes.InvalidGrantException
+	var expired *oidctypes.ExpiredTokenException
+	var invalidClient *oidctypes.InvalidClientException
+	return errors.Is(err, errNoRefreshToken) || errors.As(err, &invalidGrant) ||
+		errors.As(err, &expired) || errors.As(err, &invalidClient)
+}
+
+// tokenCreator is the part of the OIDC API Refresh uses.
+type tokenCreator interface {
+	CreateToken(context.Context, *ssooidc.CreateTokenInput, ...func(*ssooidc.Options)) (*ssooidc.CreateTokenOutput, error)
+}
+
+// newTokenCreator returns the OIDC client Refresh uses. Swapped out by tests.
+var newTokenCreator = func(cfg aws.Config) tokenCreator { return ssooidc.NewFromConfig(cfg) }
 
 // Refresh mints a new access token from the cached refresh token (no browser)
 // and updates the cache. Errors if there's no usable refresh token.
 func Refresh(ctx context.Context, sessionName, region string) (string, error) {
 	ct, ok := loadToken(sessionName)
-	if !ok || ct.RefreshToken == "" || ct.ClientID == "" || ct.ClientSecret == "" {
+	if !ok || ct.RefreshToken == "" || ct.ClientID == "" || ct.ClientSecret == "" || registrationExpired(ct) {
 		return "", errNoRefreshToken
 	}
 	cfg, err := clientConfig(region)
 	if err != nil {
 		return "", err
 	}
-	oidc := ssooidc.NewFromConfig(cfg)
-	tok, err := oidc.CreateToken(ctx, &ssooidc.CreateTokenInput{
+	tok, err := newTokenCreator(cfg).CreateToken(ctx, &ssooidc.CreateTokenInput{
 		ClientId:     aws.String(ct.ClientID),
 		ClientSecret: aws.String(ct.ClientSecret),
 		GrantType:    aws.String("refresh_token"),
@@ -572,7 +634,7 @@ func Refresh(ctx context.Context, sessionName, region string) (string, error) {
 		return "", err
 	}
 	ct.AccessToken = aws.ToString(tok.AccessToken)
-	ct.ExpiresAt = time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
+	ct.ExpiresAt = now().Add(time.Duration(tok.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
 	if rt := aws.ToString(tok.RefreshToken); rt != "" {
 		ct.RefreshToken = rt
 	}
@@ -580,6 +642,16 @@ func Refresh(ctx context.Context, sessionName, region string) (string, error) {
 		return "", fmt.Errorf("writing token cache: %w", err)
 	}
 	return ct.AccessToken, nil
+}
+
+// registrationExpired is whether ct's client registration has a recorded
+// expiry that has passed, so AWS would refuse a refresh with it.
+func registrationExpired(ct cachedToken) bool {
+	if ct.RegistrationExpiresAt == "" {
+		return false
+	}
+	exp, err := time.Parse(time.RFC3339, ct.RegistrationExpiresAt)
+	return err == nil && !now().Before(exp)
 }
 
 // callbackResult is the outcome of the browser's redirect to the callback:
