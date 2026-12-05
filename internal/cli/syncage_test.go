@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 )
@@ -139,6 +140,31 @@ func stampedPortals(t *testing.T, betaSynced string) {
 	cfg += managedProfile("acme-prod-Admin", "acme", "111111111111", "acme-prod", "Admin") +
 		managedProfile("beta-prod-Admin", "beta", "333333333333", "beta-prod", "Admin")
 	writeConfig(t, cfg)
+}
+
+func TestPickerWrapsTheSyncHint(t *testing.T) {
+	hint := newSyncHint([]awsconfig.SSOSession{syncedFor("acme", time.Hour), syncedFor("beta", 12*day)}, 2, syncedAt)
+	p := newPicker(roleTitle(hint), []string{"acme-prod Admin"}, [][]string{{"acme-prod", "Admin"}},
+		"zzz", hint.line, lipgloss.NewRenderer(io.Discard))
+	m, _ := p.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+	view := visible(m.(picker).View())
+	start := strings.Index(view, "  beta last synced")
+	if start < 0 {
+		t.Fatalf("no hint in view:\n%s", view)
+	}
+	var words []string
+	for _, line := range strings.Split(view[start:], "\n")[:3] {
+		if w := lipgloss.Width(line); w > 40 {
+			t.Errorf("line %q is %d wide, over 40", line, w)
+		}
+		if !strings.HasPrefix(line, "  ") {
+			t.Errorf("line %q is not indented", line)
+		}
+		words = append(words, strings.Fields(line)...)
+	}
+	if got := strings.Join(words, " "); got != hint.line {
+		t.Errorf("wrapped hint reads %q, want %q", got, hint.line)
+	}
 }
 
 func TestNoMatchErrorCarriesTheHint(t *testing.T) {

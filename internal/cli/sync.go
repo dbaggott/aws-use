@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/region"
@@ -202,7 +201,7 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 	diffs := map[string]awsconfig.Diff{}
 	var others []awsconfig.Diff // sessions removed from the config earlier
 	if len(want)+len(remove)+len(keptDeclined) > 0 {
-		res, err := awsconfig.Reconcile(want, remove, keptDeclined, time.Now())
+		res, err := awsconfig.Reconcile(want, remove, keptDeclined, now())
 		if err != nil {
 			return err
 		}

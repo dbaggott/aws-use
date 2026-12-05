@@ -87,6 +87,7 @@ type picker struct {
 	cursor  int   // position in matches
 	offset  int   // first position in matches shown
 	rows    int   // positions shown at once
+	width   int   // the terminal's columns, or 0 when unknown
 
 	chosen  int
 	aborted bool
@@ -125,6 +126,9 @@ func (p picker) Init() tea.Cmd { return textinput.Blink }
 func (p picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		if msg.Width > 0 {
+			p.width = msg.Width
+		}
 		if msg.Height <= 0 {
 			// The terminal could not report its size; keep the default.
 			return p, nil
@@ -203,7 +207,12 @@ func (p picker) View() string {
 	if len(p.matches) == 0 {
 		b.WriteString(p.dim.Render("  no matches: change the search, or esc to cancel") + "\n")
 		if p.noMatches != "" {
-			b.WriteString(p.dim.Render("  "+p.noMatches) + "\n")
+			// Wrapped, since the renderer cuts a line at the terminal's edge.
+			style := p.dim.PaddingLeft(2)
+			if p.width > 0 {
+				style = style.Width(p.width)
+			}
+			b.WriteString(style.Render(p.noMatches) + "\n")
 		}
 	}
 	end := min(p.offset+p.rows, len(p.matches))
