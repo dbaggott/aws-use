@@ -268,7 +268,7 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 }
 
 // noMatch is the error when no account/role in the named sessions matches
-// search.
+// search, with hint under it.
 func noMatch(names []string, search string, hint syncHint) error {
 	return hint.under(fmt.Sprintf("no account/role in %s matches %q", strings.Join(names, ", "), search))
 }
