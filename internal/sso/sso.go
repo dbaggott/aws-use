@@ -268,7 +268,6 @@ func loginDeviceCode(ctx context.Context, sessionName, startURL, region string) 
 // and logout.
 type Client interface {
 	DiscoveryClient
-	RoleCredentialsClient
 	LogoutClient
 }
 
@@ -278,48 +277,56 @@ type DiscoveryClient interface {
 	sso.ListAccountRolesAPIClient
 }
 
-// RoleCredentialsClient is the part of the SSO API the role check uses.
-type RoleCredentialsClient interface {
-	GetRoleCredentials(context.Context, *sso.GetRoleCredentialsInput, ...func(*sso.Options)) (*sso.GetRoleCredentialsOutput, error)
-}
-
 // RoleStatus is what a role check found.
 type RoleStatus int
 
 const (
-	RoleOK       RoleStatus = iota // the portal issued credentials for the role
+	RoleOK       RoleStatus = iota // the role is in the account's role listing
 	RoleGone                       // the role is no longer assigned to the user
 	TokenInvalid                   // the access token was refused
 	CheckFailed                    // anything else: throttling, the network, an unknown error
 )
 
-// codeRoleGone is the error code GetRoleCredentials returns for an account and
-// role not assigned to the user. The SSO API does not model it, so it arrives
-// as a generic API error.
-const codeRoleGone = "ForbiddenException"
-
-// CheckRole asks the portal for credentials for one account and role, to learn
-// whether the role is still assigned to the user, and discards them. The error
-// is the one the call returned, for any status but RoleOK.
-func CheckRole(ctx context.Context, client RoleCredentialsClient, accessToken, accountID, roleName string) (RoleStatus, error) {
-	_, err := client.GetRoleCredentials(ctx, &sso.GetRoleCredentialsInput{
+// CheckRole lists the user's roles in one account, to learn whether roleName is
+// still assigned to them, reading page by page until it finds the role. It
+// creates no credentials. A role missing from every page is RoleGone with a nil
+// error; any other status but RoleOK carries the error the listing returned.
+func CheckRole(ctx context.Context, client sso.ListAccountRolesAPIClient, accessToken, accountID, roleName string) (RoleStatus, error) {
+	pages := sso.NewListAccountRolesPaginator(client, &sso.ListAccountRolesInput{
 		AccessToken: aws.String(accessToken),
 		AccountId:   aws.String(accountID),
-		RoleName:    aws.String(roleName),
 	})
-	if err == nil {
-		return RoleOK, nil
-	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case codeRoleGone:
-			return RoleGone, err
-		case "UnauthorizedException":
-			return TokenInvalid, err
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return listingStatus(err), err
+		}
+		for _, r := range page.RoleList {
+			if aws.ToString(r.RoleName) == roleName {
+				return RoleOK, nil
+			}
 		}
 	}
-	return CheckFailed, err
+	return RoleGone, nil
+}
+
+// listingStatus is the RoleStatus of a failed ListAccountRoles call.
+func listingStatus(err error) RoleStatus {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return CheckFailed
+	}
+	switch apiErr.ErrorCode() {
+	// The answers ListAccountRoles may give for an account the user has lost
+	// every role in: ResourceNotFoundException is documented, and
+	// ForbiddenException, which the SSO API does not model, arrives as a
+	// generic API error.
+	case "ResourceNotFoundException", "ForbiddenException":
+		return RoleGone
+	case "UnauthorizedException":
+		return TokenInvalid
+	}
+	return CheckFailed
 }
 
 // NewClient returns the SSO API client for a session's region.

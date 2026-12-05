@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	ssoapi "github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
 	"github.com/charmbracelet/huh"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
@@ -59,18 +60,18 @@ func TestSwitchMakesOneSSOCall(t *testing.T) {
 	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {
 		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
 	}
-	if tr.listAccounts != 0 || tr.listRoles != 0 || tr.getRole != 1 {
-		t.Errorf("made %d ListAccounts, %d ListAccountRoles and %d GetRoleCredentials calls, want only 1 GetRoleCredentials",
-			tr.listAccounts, tr.listRoles, tr.getRole)
+	if tr.listAccounts != 0 || tr.listRoles != 0 || tr.roleChecks != 1 {
+		t.Errorf("made %d ListAccounts, %d discovery ListAccountRoles and %d role-check ListAccountRoles calls, want only 1 role check",
+			tr.listAccounts, tr.listRoles, tr.roleChecks)
 	}
 	in := acmeAPI.checks[0]
-	if aws.ToString(in.AccessToken) != "token" || aws.ToString(in.AccountId) != "111111111111" || aws.ToString(in.RoleName) != "ReadOnly" {
+	if aws.ToString(in.AccessToken) != "token" || aws.ToString(in.AccountId) != "111111111111" {
 		t.Errorf("checked %+v", in)
 	}
 }
 
 func TestSwitchChecksTheProfileBlock(t *testing.T) {
-	acmeAPI, _, _ := syncedAPIs(t)
+	acmeAPI, _, tr := syncedAPIs(t)
 	// The picker hands back a row whose IDs differ from its block's.
 	old := pickRole
 	t.Cleanup(func() { pickRole = old })
@@ -81,8 +82,12 @@ func TestSwitchChecksTheProfileBlock(t *testing.T) {
 	if err != nil || out != "export AWS_PROFILE=acme-prod-Admin\n" {
 		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
 	}
-	if in := acmeAPI.checks[0]; aws.ToString(in.AccountId) != "111111111111" || aws.ToString(in.RoleName) != "Admin" {
-		t.Errorf("checked %s/%s, want the block's 111111111111/Admin", aws.ToString(in.AccountId), aws.ToString(in.RoleName))
+	if in := acmeAPI.checks[0]; aws.ToString(in.AccountId) != "111111111111" {
+		t.Errorf("checked account %s, want the block's 111111111111", aws.ToString(in.AccountId))
+	}
+	// Looking for the row's role, Other, would have found it gone and re-synced.
+	if tr.roleChecks != 1 || tr.listAccounts != 0 {
+		t.Errorf("%d checks, %d re-syncs; want 1 and 0, the block's Admin found", tr.roleChecks, tr.listAccounts)
 	}
 }
 
@@ -111,15 +116,15 @@ func TestSwitchToAGoneRole(t *testing.T) {
 		t.Errorf("re-synced %d sessions, want acme only", tr.listAccounts)
 	}
 	// The reopened picker's choice comes from a fresh catalog: no second check.
-	if tr.getRole != 1 {
-		t.Errorf("%d checks, want 1", tr.getRole)
+	if tr.roleChecks != 1 {
+		t.Errorf("%d checks, want 1", tr.roleChecks)
 	}
 }
 
 func TestSwitchToARefusedRoleStillListed(t *testing.T) {
 	acmeAPI, _, _ := syncedAPIs(t)
-	// The portal refuses the role, but the re-sync still lists it.
-	acmeAPI.check = checkAnswers(errRoleGone)
+	// The check's listing omits the role, but the re-sync's still lists it.
+	acmeAPI.check = func(*stubSSO, *ssoapi.ListAccountRolesInput) ([]string, error) { return []string{"Admin"}, nil }
 	seen := stubPicker(t, "acme-prod-Admin")
 
 	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
@@ -128,6 +133,29 @@ func TestSwitchToARefusedRoleStillListed(t *testing.T) {
 	}
 	if len(*seen) != 0 {
 		t.Errorf("a picker opened: %+v", *seen)
+	}
+}
+
+func TestSwitchToALostAccount(t *testing.T) {
+	acmeAPI, _, tr := syncedAPIs(t)
+	// Every role in the account is gone, and the portal refuses its listing.
+	acmeAPI.revoke("111111111111", "Admin")
+	acmeAPI.revoke("111111111111", "ReadOnly")
+	acmeAPI.check = checkAnswers(errAccountGone)
+	seen := stubPicker(t, "")
+
+	out, stderr, err := capture(t, use("acme", "prod", "readonly"))
+	if err == nil || !strings.Contains(err.Error(), "no account/role left in acme") || out != "" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
+	}
+	if !strings.Contains(stderr, "aws-use: ReadOnly in acme-prod (111111111111) is no longer assigned to you; re-syncing acme") {
+		t.Errorf("stderr doesn't say the role is gone:\n%s", stderr)
+	}
+	if tr.roleChecks != 1 || tr.listAccounts != 1 {
+		t.Errorf("%d checks, %d re-syncs; want 1 and 1", tr.roleChecks, tr.listAccounts)
+	}
+	if len(*seen) != 0 {
+		t.Errorf("a picker opened on a session left with no role: %+v", *seen)
 	}
 }
 
@@ -195,8 +223,8 @@ func TestSwitchWithARefusedToken(t *testing.T) {
 			if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {
 				t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
 			}
-			if *logins != 1 || tr.getRole != 2 || tr.listAccounts != 0 {
-				t.Errorf("%d logins, %d checks, %d discoveries; want 1, 2 and 0", *logins, tr.getRole, tr.listAccounts)
+			if *logins != 1 || tr.roleChecks != 2 || tr.listAccounts != 0 {
+				t.Errorf("%d logins, %d checks, %d discoveries; want 1, 2 and 0", *logins, tr.roleChecks, tr.listAccounts)
 			}
 			if aws.ToString(acmeAPI.checks[1].AccessToken) != "fresh" {
 				t.Errorf("the second check used token %q", aws.ToString(acmeAPI.checks[1].AccessToken))
@@ -237,8 +265,8 @@ func TestSwitchWhenTheSignInFails(t *testing.T) {
 	if err != nil || out != "export AWS_PROFILE=acme-prod-ReadOnly\n" {
 		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
 	}
-	if n != 1 || tr.getRole != 1 || !strings.Contains(stderr, "could not check ReadOnly") {
-		t.Errorf("%d logins, %d checks; stderr:\n%s", n, tr.getRole, stderr)
+	if n != 1 || tr.roleChecks != 1 || !strings.Contains(stderr, "could not check ReadOnly") {
+		t.Errorf("%d logins, %d checks; stderr:\n%s", n, tr.roleChecks, stderr)
 	}
 }
 
@@ -277,8 +305,8 @@ func TestConsoleChecksOnlyWithASilentToken(t *testing.T) {
 			if err != nil || !strings.Contains(out, "333333333333") {
 				t.Fatalf("console: %q, %v\n%s", out, err, stderr)
 			}
-			if tr.getRole != tc.checks {
-				t.Errorf("%d checks, want %d", tr.getRole, tc.checks)
+			if tr.roleChecks != tc.checks {
+				t.Errorf("%d checks, want %d", tr.roleChecks, tc.checks)
 			}
 		})
 	}

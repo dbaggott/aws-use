@@ -360,12 +360,12 @@ func TestFirstUseSyncsAnUnsyncedSession(t *testing.T) {
 
 	// Each branch of the role check, after the first-use sync, still leaves
 	// only the export on stdout, or nothing when the reopened picker is cancelled.
-	gone := func(s *stubSSO, in *ssoapi.GetRoleCredentialsInput) error {
-		s.revoke(aws.ToString(in.AccountId), aws.ToString(in.RoleName))
-		return errRoleGone
+	gone := func(s *stubSSO, in *ssoapi.ListAccountRolesInput) ([]string, error) {
+		s.revoke(aws.ToString(in.AccountId), "Admin")
+		return s.roles[aws.ToString(in.AccountId)], nil
 	}
 	for branch, tc := range map[string]struct {
-		check  func(*stubSSO, *ssoapi.GetRoleCredentialsInput) error
+		check  func(*stubSSO, *ssoapi.ListAccountRolesInput) ([]string, error)
 		choose string
 		want   string
 	}{
