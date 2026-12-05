@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ssoapi "github.com/aws/aws-sdk-go-v2/service/sso"
 	ssotypes "github.com/aws/aws-sdk-go-v2/service/sso/types"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
 	"github.com/dbaggott/aws-use/internal/sso"
@@ -632,17 +633,68 @@ func TestWithoutATerminalNothingPrompts(t *testing.T) {
 func TestTextFormQuitKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name, input string
-		abort       bool
+		quit        bool // bubbletea quits at the first key, as on SIGTERM
+		want        string
+		wantErr     func(error) bool
 	}{
-		{"esc", "\x1b", true},
-		{"ctrl+c", "\x03", true},
-		{"answer", "ab\r", false},
+		{"esc", "\x1b", false, "", func(err error) bool { return errors.Is(err, huh.ErrUserAborted) }},
+		{"ctrl+c", "\x03", false, "", func(err error) bool { return errors.Is(err, huh.ErrUserAborted) }},
+		{"answer", "b\r", false, "ab", func(err error) bool { return err == nil }},
+		{"terminated", "b\r", true, "", func(err error) bool {
+			return err != nil && !errors.Is(err, huh.ErrUserAborted) && err.Error() == "prompt: terminated"
+		}},
 	} {
-		value := ""
-		err := textForm("Session name", &value, "", func(string) error { return nil }).
-			WithInput(strings.NewReader(tc.input)).WithOutput(io.Discard).WithTimeout(5 * time.Second).Run()
-		if got := errors.Is(err, huh.ErrUserAborted); got != tc.abort || (!tc.abort && err != nil) {
-			t.Errorf("%s: Run() = %v, want aborted %v", tc.name, err, tc.abort)
+		value := "a"
+		got, err := runTextForm(testTextForm(&value, tc.input, tc.quit), &value)
+		if got != tc.want || !tc.wantErr(err) {
+			t.Errorf("%s: runTextForm() = %q, %v", tc.name, got, err)
 		}
+	}
+}
+
+func TestTextFormAccessibleSubmit(t *testing.T) {
+	t.Setenv("TERM", "dumb")
+	value := "a"
+	form := textForm("Session name", &value, "", func(string) error { return nil }).
+		WithInput(strings.NewReader("acme\n")).WithOutput(io.Discard)
+	if got, err := runTextForm(form, &value); got != "acme" || err != nil {
+		t.Errorf("runTextForm() = %q, %v; want the answer", got, err)
+	}
+}
+
+// testTextForm is a textForm writing to value that reads input. With quit,
+// bubbletea quits at the first key without a submit, as it does on SIGTERM.
+func testTextForm(value *string, input string, quit bool) *huh.Form {
+	form := textForm("Session name", value, "", func(string) error { return nil })
+	if quit {
+		// WithProgramOptions replaces huh's defaults: keep the one the output
+		// set below does not restore.
+		form = form.WithProgramOptions(tea.WithReportFocus(), tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+			if _, ok := msg.(tea.KeyMsg); ok {
+				return tea.QuitMsg{}
+			}
+			return msg
+		}))
+	}
+	return form.WithInput(strings.NewReader(input)).WithOutput(io.Discard).WithTimeout(5 * time.Second)
+}
+
+func TestTerminatedPromptWritesNothing(t *testing.T) {
+	writeConfig(t, "# mine\n[profile mine]\nregion = us-east-1\n")
+	acmeAPI, _, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	before := readConfig(t)
+	interactive = func() bool { return true }
+	askText = func(title, value, _ string, _ func(string) error) (string, error) {
+		if title != titleName {
+			return "us-east-1", nil
+		}
+		return runTextForm(testTextForm(&value, "\r", true), &value)
+	}
+	if _, err := syncAll(t, "https://acme.awsapps.com/start"); err == nil || err.Error() != "prompt: terminated" {
+		t.Errorf("sync: %v", err)
+	}
+	if readConfig(t) != before {
+		t.Errorf("config changed:\n%s", readConfig(t))
 	}
 }

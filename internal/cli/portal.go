@@ -116,10 +116,22 @@ func syncStartURL(ctx context.Context, sessions []awsconfig.SSOSession, startURL
 // placeholder while it is empty, until validate accepts the trimmed answer.
 // Swapped out by tests.
 var askText = func(title, value, placeholder string, validate func(string) error) (string, error) {
-	if err := textForm(title, &value, placeholder, validate).Run(); err != nil {
+	return runTextForm(textForm(title, &value, placeholder, validate), &value)
+}
+
+// runTextForm runs form, a textForm writing to value, and returns the trimmed
+// answer once it is submitted.
+func runTextForm(form *huh.Form, value *string) (string, error) {
+	if err := form.Run(); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(value), nil
+	// An accessible form runs without bubbletea and never sets State. A
+	// bubbletea one that quit without a submit, on SIGTERM, still holds the
+	// prefilled value: not the user's answer, nor the user's cancel.
+	if !accessibleTerm() && form.State != huh.StateCompleted {
+		return "", errors.New("prompt: terminated")
+	}
+	return strings.TrimSpace(*value), nil
 }
 
 // textForm is askText's form, writing the answer to value. Esc cancels it as
@@ -129,7 +141,15 @@ func textForm(title string, value *string, placeholder string, validate func(str
 		Validate(func(s string) error { return validate(strings.TrimSpace(s)) })
 	km := huh.NewDefaultKeyMap()
 	km.Quit = key.NewBinding(key.WithKeys("ctrl+c", "esc"))
-	return huh.NewForm(huh.NewGroup(field)).WithKeyMap(km).WithOutput(os.Stderr).WithShowHelp(false)
+	return huh.NewForm(huh.NewGroup(field)).WithKeyMap(km).WithOutput(os.Stderr).WithShowHelp(false).
+		WithAccessible(accessibleTerm())
+}
+
+// accessibleTerm reports whether prompts run in huh's accessible mode, which
+// reads plain lines: on a terminal that can't draw bubbletea's UI, the case
+// huh itself switches to that mode for.
+func accessibleTerm() bool {
+	return os.Getenv("TERM") == "dumb"
 }
 
 func validateStartURL(s string) error {
