@@ -333,3 +333,21 @@ func TestSearchMatchingNothing(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionWithNoRoles(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, _, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	interactive = func() bool { return true }
+	seen := stubPicker(t, "")
+	_, _, err := capture(t, use("beta"))
+	if err == nil || !strings.Contains(err.Error(), "no account/role in beta") {
+		t.Errorf("err %v, want no account/role", err)
+	}
+	if len(*seen) != 0 {
+		t.Errorf("a picker opened: %+v", *seen)
+	}
+}

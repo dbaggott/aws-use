@@ -217,10 +217,10 @@ var acquireToken = sso.AcquireToken
 // synced first if it never has been (ensureSynced); otherwise the list spans
 // every synced session (syncedSessions). It ranks the list's account/roles by
 // the remaining words and prompts unless they name one role outright, even when
-// they match none, so a typo is fixed in the picker; without a terminal, words
-// matching no role are an error. Shared by the switch and by `console`, so both match, rank and prompt identically. It
-// also returns those remaining words as the picker's search, for a picker
-// reopened later.
+// they match none, so a typo is fixed in the picker. An empty list is an error,
+// and so, without a terminal, are words matching no role. Shared by the switch
+// and by `console`, so both match, rank and prompt identically. It also returns
+// those remaining words as the picker's search, for a picker reopened later.
 func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []string) (awsconfig.SSOSession, awsconfig.Profile, string, error) {
 	var listed []awsconfig.SSOSession
 	named, terms, ok := sessionWord(sessions, query)
@@ -246,7 +246,7 @@ func resolveRole(ctx context.Context, sessions []awsconfig.SSOSession, query []s
 	search := strings.Join(terms, " ")
 	withSession := len(sessions) > 1
 	results := match.Rank(roleFields(roles, withSession), search)
-	if len(results) == 0 && !interactive() {
+	if len(roles) == 0 || (len(results) == 0 && !interactive()) {
 		return awsconfig.SSOSession{}, awsconfig.Profile{}, search,
 			fmt.Errorf("no account/role in %s matches %q", strings.Join(names, ", "), search)
 	}
