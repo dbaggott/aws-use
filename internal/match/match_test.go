@@ -79,7 +79,7 @@ func TestRank(t *testing.T) {
 		{"acme", []int{0, 1, 2, 3, 4}},
 		{"access", []int{0, 1, 2, 3, 4}},
 		{"poweruser", []int{4}},
-		// Typed-as-is matches come before abbreviations.
+		// Words matched as typed come before abbreviations.
 		{"stg", []int{4}},
 		{"pua", []int{4}},
 		{"nomatch", []int{}},
