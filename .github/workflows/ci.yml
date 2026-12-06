@@ -24,6 +24,13 @@ jobs:
           version: v2.15.0
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { echo "gofmt needed:"; gofmt -l .; exit 1; }
+      - name: CHANGELOG.md's newest section is VERSION
+        run: |
+          newest="$(sed -n 's/^## //p' CHANGELOG.md | head -1)"
+          [ "$newest" = "$(cat VERSION)" ] || {
+            echo "::error::CHANGELOG.md's newest section is '$newest'; VERSION is $(cat VERSION)"
+            exit 1
+          }
 
   test:
     runs-on: ubuntu-latest
