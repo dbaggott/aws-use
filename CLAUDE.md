@@ -3,7 +3,7 @@
 ## Every user-facing change is a release
 
 A PR that changes what a user gets (the binary, `install.sh`, the shell hook,
-the Homebrew formula) bumps `VERSION` and adds a section for that version at
+the Homebrew formula `.goreleaser.yaml` writes) bumps `VERSION` and adds a section for that version at
 the top of `CHANGELOG.md`, saying what changed for the user. Merging it
 releases it. A PR that changes only tests, CI or contributor docs does neither.
 

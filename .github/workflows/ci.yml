@@ -66,6 +66,33 @@ jobs:
       - name: Hook under zsh
         run: zsh test/shell_hook.sh ./aws-use
 
+  # CLAUDE.md's release rule: a PR that changes what ships bumps VERSION, and
+  # a bumped VERSION has no release yet. Dependency bumps (go.mod) are exempt,
+  # since Dependabot can't bump VERSION; they ride the next release.
+  version-bump:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: User-facing changes bump VERSION to an unreleased version
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          version="$(cat VERSION)"
+          if [ "$version" = "$(git show "$BASE:VERSION")" ]; then
+            changed="$(git diff --name-only "$BASE"...HEAD -- '*.go' ':!*_test.go' install.sh .goreleaser.yaml)"
+            if [ -n "$changed" ]; then
+              echo "::error::These ship to users, so VERSION needs a bump (see CLAUDE.md):"
+              echo "$changed"
+              exit 1
+            fi
+          elif git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "::error::v$version is already released; take the next version above it"
+            exit 1
+          fi
+
   # install.sh against the published release, on both OSes it supports.
   # Ubuntu's /bin/sh is dash, which keeps the script POSIX.
   install-script:
@@ -195,7 +222,7 @@ jobs:
   # fails, and a skipped check reports SUCCESS to branch protection.
   ci-required:
     if: always()
-    needs: [lint, test, shell, install-script]
+    needs: [lint, test, shell, version-bump, install-script]
     runs-on: ubuntu-latest
     steps:
       - name: Verify every required job succeeded

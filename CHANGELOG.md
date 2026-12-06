@@ -26,7 +26,8 @@
 
 ## 1.0.0
 
-- A local catalog: `aws-use` keeps managed profiles, syncs them from each portal with `sync <start-url>` and reconciles the AWS config, and reads roles locally. First use onboards automatically, and `login` is removed.
+- Breaking: `login` is removed; `sync <start-url>` adds a portal, and first use onboards automatically.
+- A local catalog: `aws-use` keeps managed profiles, syncs them from each portal and reconciles the AWS config, and reads roles locally.
 - `logout` signs out of every SSO session, or the ones named.
 - The picker searches across all sessions in one list and ranks by frecency.
 - Switching and `console` check the role first.
