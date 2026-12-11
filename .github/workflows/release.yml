@@ -67,16 +67,28 @@ jobs:
           # The newest commit that changed how often the version appears is
           # the one that set it, whichever commit started this run.
           set_at="$(git log -1 --format=%H --pickaxe-regex -S"^${version//./\\.}\$" -- VERSION)"
+          if [[ -z $set_at ]]; then
+            echo "::error::No commit on main sets VERSION to $version."
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Annotated, so a concurrent run's tag is a different object and
-          # its push is rejected rather than reported up to date.
-          git tag -a "$tag" "$set_at" -m "aws-use $version"
+          # Annotated, with the run in its message, so a concurrent run's tag
+          # is a different object and its push is rejected rather than
+          # reported up to date.
+          git tag -a "$tag" "$set_at" -m "aws-use $version (run $GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT)"
           if ! git push origin "refs/tags/$tag"; then
-            git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null
-            echo "A concurrent run tagged $tag; it releases it."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            remote="$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)"
+            if [[ -z $remote ]]; then
+              echo "::error::Pushing $tag failed, and the remote has no such tag."
+              exit 1
+            fi
+            # A push that reached the remote but reported failure is ours.
+            if [[ $remote != "$(git rev-parse "refs/tags/$tag")" ]]; then
+              echo "A concurrent run tagged $tag; it releases it."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           # GoReleaser builds the commit checked out, which must be the tag's.
           git checkout --quiet "$tag"
@@ -129,7 +141,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+        run: |
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          # A concurrent run for an older version may publish after a newer
+          # one, so Latest goes to the newest published version, not this one.
+          newest="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName' | sort -V | tail -1)"
+          gh release edit "$newest" --repo "$GITHUB_REPOSITORY" --latest
 
       - name: Push the Homebrew formula
         if: steps.tag.outputs.release == 'true'
@@ -145,8 +163,13 @@ jobs:
           for attempt in 1 2 3 4 5; do
             # The version the tap has is in its first url line; none is older.
             current=""
-            [[ ! -f Formula/aws-use.rb ]] ||
+            if [[ -f Formula/aws-use.rb ]]; then
               current="$(sed -nE '/^[[:space:]]*url /{s#.*/v([0-9]+\.[0-9]+\.[0-9]+).*#\1#p;q;}' Formula/aws-use.rb)"
+              if [[ -z $current ]]; then
+                echo "::error::Could not read the version in the tap's Formula/aws-use.rb."
+                exit 1
+              fi
+            fi
             if [[ -n $current && $(printf '%s\n' "$current" "$VERSION" | sort -V | tail -1) == "$current" ]]; then
               echo "The tap already has aws-use $current, not older than $VERSION; leaving it."
               exit 0
@@ -155,7 +178,7 @@ jobs:
             git add Formula/aws-use.rb
             git commit -m "Brew formula update for aws-use version $TAG"
             git push && exit 0
-            echo "Push $attempt was rejected; checking again from the tap's new tip."
+            echo "Push $attempt failed; checking again from the tap's tip."
             git fetch origin
             git reset --hard '@{u}'
           done
