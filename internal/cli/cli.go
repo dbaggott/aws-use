@@ -32,8 +32,8 @@ const defaultProfileTemplate = "{session}-{account}-{role}"
 
 func Execute() {
 	cmd, err := newRoot().ExecuteC()
-	if err == nil && offersUpgrade(cmd) {
-		offerUpgrade(context.Background())
+	if err == nil {
+		offerAfter(context.Background(), cmd)
 	}
 	code, report := exitStatus(err)
 	if report {
@@ -123,6 +123,7 @@ shell hook also makes "au" an alias for aws-use, unless "au" is taken.`,
 		newShellenvCmd(),
 		newSelfUpgradeCmd(),
 		newRefreshLatestReleaseCmd(),
+		newOfferUpgradeCmd(),
 		// Hidden from help/completion (still runnable): the --version flag covers it.
 		&cobra.Command{
 			Use:    "version",

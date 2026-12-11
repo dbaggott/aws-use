@@ -8,9 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
 func TestParseVersion(t *testing.T) {
@@ -39,6 +40,20 @@ func TestOffersUpgradeAfterInteractiveCommands(t *testing.T) {
 		}
 		if got := offersUpgrade(cmd); got != want {
 			t.Errorf("%q offers an upgrade: %v, want %v", args, got, want)
+		}
+	}
+}
+
+func TestNoOfferAfterHelpOrVersion(t *testing.T) {
+	for _, args := range [][]string{{"--version"}, {"--help"}, {"-h"}, {"sync", "--help"}, {"console", "-h"}, {"use", "--help"}} {
+		root := newRoot()
+		root.SetArgs(args)
+		var cmd *cobra.Command
+		if _, _, err := capture(t, func() (err error) { cmd, err = root.ExecuteC(); return err }); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+		if offersUpgrade(cmd) {
+			t.Errorf("%q offers an upgrade", args)
 		}
 	}
 }
@@ -86,7 +101,12 @@ func (e *offerEnv) put(t *testing.T, name string, at time.Time, v string) {
 func (e *offerEnv) offer(t *testing.T) (stdout, stderr string) {
 	t.Helper()
 	e.questions, e.refreshes = nil, 0
-	stdout, stderr, _ = capture(t, func() error { offerUpgrade(context.Background()); return nil })
+	stdout, stderr, _ = capture(t, func() error {
+		if o, ok := pendingUpgrade(true); ok {
+			o.ask(context.Background())
+		}
+		return nil
+	})
 	return stdout, stderr
 }
 
@@ -162,19 +182,6 @@ func TestOfferNeedsATerminalAnInstallAndARelease(t *testing.T) {
 				t.Errorf("%d refreshes, asked %q", e.refreshes, e.questions)
 			}
 		})
-	}
-}
-
-func TestInterruptAtTheOfferDeclines(t *testing.T) {
-	e := stubOffer(t)
-	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
-	ask = func(string, bool) (bool, bool) {
-		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
-		select {}
-	}
-	e.offer(t)
-	if _, ok := readRecord(e.file("declined-upgrade")); !ok {
-		t.Error("an interrupted offer was not recorded as declined")
 	}
 }
 
@@ -290,4 +297,71 @@ func TestRefreshRecordsTheLatestRelease(t *testing.T) {
 	check("a failed lookup keeps the last known version", "2.0.0")
 	e.put(t, "latest-release", clock.Add(-2*checkInterval), "0.9.0")
 	check("a failed lookup records at least the running version", "1.0.0")
+}
+
+func TestUnderTheHookTheOfferRunsAfterTheSwitch(t *testing.T) {
+	e := stubOffer(t)
+	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	use, _, err := newRoot().Find([]string{"use"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, _ := capture(t, func() error { offerAfter(context.Background(), use); return nil })
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "command " + shellQuote(exe) + " " + offerCmdName + "\n"; stdout != want {
+		t.Errorf("stdout %q, want %q", stdout, want)
+	}
+	if len(e.questions) != 0 {
+		t.Errorf("asked inside the hook's command substitution: %q", e.questions)
+	}
+
+	console, _, err := newRoot().Find([]string{"console"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, _ = capture(t, func() error { offerAfter(context.Background(), console); return nil })
+	if stdout != "" || len(e.questions) != 1 {
+		t.Errorf("console: stdout %q, asked %q", stdout, e.questions)
+	}
+}
+
+func TestTheHooksOfferDoesNotRefreshAgain(t *testing.T) {
+	e := stubOffer(t)
+	e.put(t, "latest-release", clock.Add(-2*checkInterval), "1.1.0")
+	if _, ok := pendingUpgrade(false); !ok || e.refreshes != 0 {
+		t.Errorf("offered %v, %d refreshes", ok, e.refreshes)
+	}
+}
+
+func TestAFailedUpgradeHoldsOff(t *testing.T) {
+	e := stubOffer(t)
+	e.answer = true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gone", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	old := installerURL
+	installerURL = srv.URL
+	t.Cleanup(func() { installerURL = old })
+	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	_, stderr := e.offer(t)
+	if !strings.Contains(stderr, "aws-use: upgrade failed") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+	if e.offer(t); len(e.questions) != 0 {
+		t.Error("a failed upgrade was offered again at once")
+	}
+}
+
+func TestAnUpgradePastTheCachedReleaseSucceeds(t *testing.T) {
+	e := stubOffer(t)
+	e.answer = true
+	serveInstaller(t, "1.2.0")
+	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	if _, stderr := e.offer(t); !strings.Contains(stderr, "aws-use: upgraded to 1.2.0") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
 }

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dbaggott/aws-use/internal/atomicfile"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 )
@@ -26,12 +26,13 @@ import (
 // from a cache file, and when that check is a day old, or older than the
 // running version (an upgrade since), starts a detached refresh whose answer
 // the next run sees. The offer comes after the command has done its work, so
-// the switch is never held up by it. Declining a version holds off asking
+// nothing is held up by it. Declining a version holds off asking
 // until a newer one is released or 30 days pass.
 
 const (
 	repoURL        = "https://github.com/dbaggott/aws-use"
 	refreshCmdName = "__refresh-latest-release"
+	offerCmdName   = "__offer-upgrade"
 	checkInterval  = 24 * time.Hour
 	declineHold    = 30 * 24 * time.Hour
 )
@@ -172,9 +173,16 @@ func updateCheckOff() bool {
 }
 
 // offersUpgrade reports whether cmd, having succeeded, is followed by the
-// upgrade offer: the commands someone runs by hand at a terminal. ls, current
-// and the rest are left out, being what scripts and prompts run.
+// upgrade offer: the commands someone runs by hand at a terminal, and not when
+// they only printed help or the version. ls, current and the rest are left
+// out, being what scripts and prompts run.
 func offersUpgrade(cmd *cobra.Command) bool {
+	if help, _ := cmd.Flags().GetBool("help"); help {
+		return false
+	}
+	if v, _ := cmd.Flags().GetBool("version"); v {
+		return false
+	}
 	switch cmd.Name() {
 	case "aws-use", "use", "sync", "console":
 		return true
@@ -182,84 +190,108 @@ func offersUpgrade(cmd *cobra.Command) bool {
 	return false
 }
 
-// offerUpgrade asks to upgrade when the cached latest release is newer than
-// this one, and upgrades on a yes. Everything it prints goes to stderr, since
-// under the shell hook stdout is eval'd. Nothing it does changes the exit
-// status of the command it follows.
-func offerUpgrade(ctx context.Context) {
-	if !interactive() || updateCheckOff() {
+// offerAfter makes the upgrade offer that follows cmd, if one is due. Under
+// the shell hook the switch's stdout is eval'd once the process exits, and an
+// interrupt at a question there would make the shell drop the switch along with
+// the offer, so the offer is handed to the hook instead: a line, eval'd after
+// the export, that runs `aws-use __offer-upgrade` at the terminal.
+func offerAfter(ctx context.Context, cmd *cobra.Command) {
+	if !offersUpgrade(cmd) {
 		return
+	}
+	o, ok := pendingUpgrade(true)
+	if !ok {
+		return
+	}
+	if cmd.Name() == "use" && !isatty.IsTerminal(os.Stdout.Fd()) {
+		if exe, err := os.Executable(); err == nil {
+			fmt.Printf("command %s %s\n", shellQuote(exe), offerCmdName)
+		}
+		return
+	}
+	o.ask(ctx)
+}
+
+// upgradeOffer is a release newer than the running one, not declined, that
+// this copy can be upgraded to in place.
+type upgradeOffer struct {
+	current, latest          version
+	inst                     installation
+	latestFile, declinedFile string
+}
+
+// pendingUpgrade is the upgrade to offer, if any. With refresh, it also starts
+// the background refresh when the check is due.
+func pendingUpgrade(refresh bool) (upgradeOffer, bool) {
+	if !interactive() || updateCheckOff() {
+		return upgradeOffer{}, false
 	}
 	current, ok := parseVersion(Version)
 	if !ok {
-		return
+		return upgradeOffer{}, false
 	}
 	inst, ok := thisInstallation()
 	if !ok {
-		return
+		return upgradeOffer{}, false
 	}
 	dir, err := upgradeCacheDir()
 	if err != nil {
-		return
+		return upgradeOffer{}, false
 	}
 	// A decline that cannot be saved would be asked again every run.
 	if os.MkdirAll(dir, 0o700) != nil || unix.Access(dir, unix.W_OK) != nil {
-		return
+		return upgradeOffer{}, false
 	}
-	latestFile := filepath.Join(dir, "latest-release")
-	declinedFile := filepath.Join(dir, "declined-upgrade")
+	o := upgradeOffer{
+		current:      current,
+		inst:         inst,
+		latestFile:   filepath.Join(dir, "latest-release"),
+		declinedFile: filepath.Join(dir, "declined-upgrade"),
+	}
 
 	n := now()
-	latest, checked := readRecord(latestFile)
-	if !checked || n.Sub(latest.at) >= checkInterval || latest.at.After(n) || current.newerThan(latest.v) {
+	latest, checked := readRecord(o.latestFile)
+	if refresh && (!checked || n.Sub(latest.at) >= checkInterval || latest.at.After(n) || current.newerThan(latest.v)) {
 		startRefresh()
 	}
 	if !checked || !latest.v.newerThan(current) {
+		return upgradeOffer{}, false
+	}
+	if d, ok := readRecord(o.declinedFile); ok && !latest.v.newerThan(d.v) && !d.at.After(n) && n.Sub(d.at) < declineHold {
+		return upgradeOffer{}, false
+	}
+	o.latest = latest.v
+	return o, true
+}
+
+// ask asks to upgrade, on stderr, and upgrades on a yes. Nothing it does
+// changes the exit status of the command it follows.
+func (o upgradeOffer) ask(ctx context.Context) {
+	fmt.Fprintf(os.Stderr, "aws-use upgrade from %s -> %s is available: %s/blob/main/CHANGELOG.md\n", o.current, o.latest, repoURL)
+	declined := record{now(), o.latest}
+	if yes, _ := ask("Upgrade now? [Y/n] ", true); !yes {
+		_ = writeRecord(o.declinedFile, declined)
 		return
 	}
-	if d, ok := readRecord(declinedFile); ok && !latest.v.newerThan(d.v) && !d.at.After(n) && n.Sub(d.at) < declineHold {
-		return
-	}
-
-	// An interrupt at the question or during the upgrade must not kill the
-	// process: under the shell hook that would throw away the switch the
-	// command already made. The upgrade's own processes still receive it.
-	interrupted := make(chan os.Signal, 1)
-	signal.Notify(interrupted, os.Interrupt)
-	defer signal.Stop(interrupted)
-
-	fmt.Fprintf(os.Stderr, "aws-use upgrade from %s -> %s is available: %s/blob/main/CHANGELOG.md\n", current, latest.v, repoURL)
-	answer, askNow := make(chan bool, 1), ask
-	go func() {
-		yes, _ := askNow("Upgrade now? [Y/n] ", true)
-		answer <- yes
-	}()
-	var yes bool
-	select {
-	case yes = <-answer:
-	case <-interrupted:
-		fmt.Fprintln(os.Stderr)
-	}
-	if !yes {
-		_ = writeRecord(declinedFile, record{n, latest.v})
-		return
-	}
-
-	if err := selfUpgrade(ctx, inst); err != nil {
-		fmt.Fprintf(os.Stderr, "aws-use: upgrade failed: %v; continuing with %s\n", err, current)
+	// A failed upgrade holds off asking as a decline does, so it isn't tried
+	// again at every run.
+	if err := selfUpgrade(ctx, o.inst); err != nil {
+		fmt.Fprintf(os.Stderr, "aws-use: upgrade failed: %v; continuing with %s. Upgrade later with: aws-use self-upgrade\n", err, o.current)
+		_ = writeRecord(o.declinedFile, declined)
 		return
 	}
 	// Homebrew's formula follows a release by a minute or so, and brew reports
 	// an upgrade it had nothing for as success.
-	if installed, err := installedVersion(ctx, inst); err != nil || installed != latest.v {
-		fmt.Fprintf(os.Stderr, "aws-use: the upgrade did not install %s; the release may not have reached your install channel yet. Upgrade later with: aws-use self-upgrade\n", latest.v)
-		_ = writeRecord(declinedFile, record{n, latest.v})
+	installed, err := installedVersion(ctx, o.inst)
+	if err != nil || o.latest.newerThan(installed) {
+		fmt.Fprintf(os.Stderr, "aws-use: the upgrade did not install %s; the release may not have reached your install channel yet. Upgrade later with: aws-use self-upgrade\n", o.latest)
+		_ = writeRecord(o.declinedFile, declined)
 		return
 	}
 	// The check that found this release is due again, so a release that
 	// follows soon after is found by the next run rather than a day later.
-	_ = writeRecord(latestFile, record{time.Unix(0, 0), latest.v})
-	fmt.Fprintf(os.Stderr, "aws-use: upgraded to %s\n", latest.v)
+	_ = writeRecord(o.latestFile, record{time.Unix(0, 0), installed})
+	fmt.Fprintf(os.Stderr, "aws-use: upgraded to %s\n", installed)
 }
 
 // refreshLatestRelease looks up the latest release and records it with the
@@ -422,6 +454,9 @@ func newSelfUpgradeCmd() *cobra.Command {
 with install.sh otherwise, into the same directory.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, ok := parseVersion(Version); !ok {
+				return fmt.Errorf("this is a development build (%s), not a release; build or install it again instead", Version)
+			}
 			inst, ok := thisInstallation()
 			if !ok {
 				return errors.New("this copy can't be upgraded in place: it was not installed by Homebrew or install.sh, or its directory isn't writable; reinstall it the way you installed it")
@@ -434,6 +469,21 @@ with install.sh otherwise, into the same directory.`,
 				return fmt.Errorf("upgraded, but the installed copy did not run: %w", err)
 			}
 			fmt.Fprintf(os.Stderr, "aws-use: now %s\n", installed)
+			return nil
+		},
+	}
+}
+
+func newOfferUpgradeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    offerCmdName,
+		Short:  "internal: the upgrade offer the shell hook runs after a switch",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if o, ok := pendingUpgrade(false); ok {
+				o.ask(cmd.Context())
+			}
 			return nil
 		},
 	}
