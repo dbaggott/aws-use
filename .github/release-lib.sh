@@ -130,3 +130,27 @@ newest_section() {
       exit
     }' CHANGELOG.md
 }
+
+# Takes git log's revision arguments, and prints the commits on their
+# first-parent history that are not release commits, newest first. A release
+# commit, the merge of a release PR, changes only versions, CHANGELOG.md and
+# changelog.d/, so CI tests no code on it; its message starts "auto: release".
+non_release_commits() {
+  local history
+  history=$(git log --first-parent --format='%H%x09%s' "$@") || return
+  [[ -n $history ]] || return 0
+  awk -F '\t' 'index($2, "auto: release") != 1 { print $1 }' <<<"$history"
+}
+
+# Prints the commit main is at on origin, which moves as PRs merge.
+origin_main() {
+  local line
+  line=$(git ls-remote --exit-code origin refs/heads/main) || return
+  echo "${line%%$'\t'*}"
+}
+
+# Takes the commit a release was planned from and the commit main has moved to
+# since, and prints why that release stands down for the next.
+moved_message() {
+  echo "main moved from $1, which this release was planned from, to $2, so this run releases nothing. The release-pr run that the push of $2 started plans from it and releases these fragments with it."
+}
