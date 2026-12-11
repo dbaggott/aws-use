@@ -28,9 +28,11 @@ by name.
 
 ## No user-visible change
 
-CI fails a pull request that changes what ships without adding a fragment.
+CI fails a pull request that changes what ships without adding, moving or
+editing a fragment.
 When a change to a shipping path makes no difference users can see, such as a
-refactor, say so in a trailer on one of its commits instead:
+refactor, say so in a trailer on one of its commits instead, in the block of
+trailers that ends the message, after a blank line:
 
 ```
 No-changelog: <why users see no change>
