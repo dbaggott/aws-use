@@ -1,0 +1,1 @@
+- aws-use offers to upgrade itself when a newer release is out.
