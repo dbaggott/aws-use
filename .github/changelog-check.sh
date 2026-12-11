@@ -11,8 +11,9 @@
 # commits too:
 #   - they leave the version as it was where they branched from the base;
 #   - when they change a shipping path, they add, move or edit a fragment,
-#     or one of them
-#     carries a "No-changelog: <reason>" trailer.
+#     or one of them carries a "No-changelog: <reason>" trailer, unless the
+#     author is dependabot[bot], which can do neither, so its updates ride the
+#     next release.
 #
 # Usage: .github/changelog-check.sh [<base> [<author login>]]
 set -euo pipefail
@@ -63,7 +64,7 @@ if (($# >= 1)) && [[ ${2:-} != "$release_author" ]]; then
   # Three dots for diff (the changes since the branch point), two for log (the
   # pull request's own commits, not main's since then).
   shipped=$(git diff --name-only "$base"...HEAD -- "${shipping_paths[@]}")
-  if [[ -n $shipped ]]; then
+  if [[ -n $shipped && ${2:-} != 'dependabot[bot]' ]]; then
     # Added, moved or edited: a pending fragment updated for the change counts.
     added=$(git diff --name-only --diff-filter=AMR "$base"...HEAD -- changelog.d/major changelog.d/minor changelog.d/patch)
     excused=$(git log --format='%(trailers:key=No-changelog,valueonly)' "$base"..HEAD | grep -v '^[[:space:]]*$' || true)

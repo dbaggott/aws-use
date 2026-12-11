@@ -205,6 +205,12 @@ commit "$repo" -m "Add a fragment"
 check "shipping change with a fragment: passes" cl_check "$repo" main someone
 
 repo=$(new_repo file 1.2.3)
+branch "$repo"
+echo two >"$repo/src/code"
+commit "$repo" -m "Bump a dependency"
+check "Dependabot's shipping change, no fragment: passes" cl_check "$repo" main 'dependabot[bot]'
+
+repo=$(new_repo file 1.2.3)
 fragment "$repo" patch pending "- A pending fix."
 commit "$repo" -m "A pending fix"
 branch "$repo"
@@ -248,6 +254,7 @@ commit "$repo" -m "Bump by hand"
 check "a version change by another author: fails" fails cl_check "$repo" main someone
 check "  … saying only the release PR changes it" err_has "the version moves from 1.2.3 to 1.2.4"
 check "the release PR's version change: passes" cl_check "$repo" main 'repo-dbaggott[bot]'
+check "Dependabot's version change: fails" fails cl_check "$repo" main 'dependabot[bot]'
 
 repo=$(new_repo file 1.2.3)
 branch "$repo"
