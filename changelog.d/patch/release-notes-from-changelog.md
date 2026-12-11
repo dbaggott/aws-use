@@ -1,1 +1,0 @@
-- A release's GitHub Release notes are now its `CHANGELOG.md` section, rather than a generated list of pull requests.

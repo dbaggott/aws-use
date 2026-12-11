@@ -2,6 +2,10 @@
 
 <!-- releases below -->
 
+## 1.1.2 — 2026-12-11
+
+- A release's GitHub Release notes are now its `CHANGELOG.md` section, rather than a generated list of pull requests.
+
 ## 1.1.1
 
 - An expired SSO token's refresh gives up after 30 seconds, and a fresh token is no longer called cached.
