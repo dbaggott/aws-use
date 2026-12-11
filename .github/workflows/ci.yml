@@ -21,7 +21,8 @@ permissions:
 # On the release PR and its merge, which change only the version and the
 # changelog, the jobs that test code skip and the jobs that check files run:
 # the release-pr workflow waits for a passing run on the code it releases
-# instead: the merged PR's, when that run tested the same code, or else main's. The release PR is told by its author, release_author in
+# instead: the merged PR's, when that run tested the same code, or else
+# main's. The release PR is told by its author, release_author in
 # .github/release.conf, which .github/changelog-check.sh checks is the login
 # below, and its merge by its message.
 jobs:

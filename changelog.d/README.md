@@ -1,11 +1,12 @@
 # Changelog fragments
 
 A pull request that changes what users get adds a fragment here, and never
-edits the version or adds a version section to `CHANGELOG.md`. After it
-merges and `main`'s CI passes on it, the release-pr workflow takes the next
-version, folds the pending fragments into `CHANGELOG.md` under it, deletes
-them, and opens a release PR that merges itself once its own checks pass. That
-merge is the release, and the version's section is its release notes.
+edits the version or adds a version section to `CHANGELOG.md`. After it merges
+and CI passes on its code, on the PR itself or else on `main`, the release-pr
+workflow takes the next version, folds the pending fragments into
+`CHANGELOG.md` under it, deletes them, and opens a release PR that merges
+itself once its own checks pass. That merge is the release, and the version's
+section is its release notes.
 
 ```
 changelog.d/<level>/<short-slug>.md
