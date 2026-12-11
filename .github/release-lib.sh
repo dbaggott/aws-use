@@ -17,7 +17,7 @@ version_re='^[0-9]+\.[0-9]+\.[0-9]+$'
 read_version() {
   case $version_kind in
     file) head -n 1 | tr -d '[:space:]' ;;
-    assignment) sed -nE 's/^VERSION="([^"]*)".*/\1/p' | head -n 1 ;;
+    assignment) sed -nE '/^VERSION="/{s/^VERSION="([^"]*)".*/\1/p;q;}' ;;
   esac
 }
 

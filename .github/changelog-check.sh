@@ -2,13 +2,15 @@
 # Checks the changelog rules in CLAUDE.md, printing each failure to stderr and
 # exiting 1 if any failed:
 #   - CHANGELOG.md's newest version section is the version;
-#   - every file under changelog.d/ but README.md is a fragment in
-#     changelog.d/major, changelog.d/minor or changelog.d/patch.
+#   - every file under changelog.d/ but README.md is a fragment, with a
+#     non-blank line, in changelog.d/major, changelog.d/minor or
+#     changelog.d/patch.
 # Given the pull request's base, and its author unless that is the release
 # PR's (release_author in .github/release.conf), it checks the pull request's
 # commits too:
 #   - they leave the version as it was where they branched from the base;
-#   - when they change a shipping path, they add a fragment, or one of them
+#   - when they change a shipping path, they add, move or edit a fragment,
+#     or one of them
 #     carries a "No-changelog: <reason>" trailer.
 #
 # Usage: .github/changelog-check.sh [<base> [<author login>]]
@@ -25,7 +27,7 @@ fail() {
 }
 
 version=$(read_version <"$version_file")
-newest=$(sed -nE 's/^## ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' CHANGELOG.md | head -n 1)
+newest=$(sed -nE '/^## [0-9]+\.[0-9]+\.[0-9]+$/{s/^## //p;q;}' CHANGELOG.md)
 if [[ $newest != "$version" ]]; then
   fail "CHANGELOG.md's newest version section is '$newest', and the version is '$version'"
 fi
@@ -35,7 +37,11 @@ while IFS= read -r f; do
     changelog.d/README.md) ;;
     changelog.d/major/*/* | changelog.d/minor/*/* | changelog.d/patch/*/*)
       fail "$f: a fragment goes directly in changelog.d/major, changelog.d/minor or changelog.d/patch" ;;
-    changelog.d/major/*.md | changelog.d/minor/*.md | changelog.d/patch/*.md) ;;
+    changelog.d/major/*.md | changelog.d/minor/*.md | changelog.d/patch/*.md)
+      if [[ -f $f ]] && ! grep -q '[^[:space:]]' "$f"; then
+        fail "$f: the fragment is empty, and a fragment holds the lines its release lists"
+      fi
+      ;;
     *) fail "$f: changelog.d/ holds only <level>/<name>.md fragments, the level major, minor or patch (changelog.d/README.md)" ;;
   esac
 done < <(git ls-files --cached --others --exclude-standard -- changelog.d)
@@ -53,7 +59,8 @@ if (($# >= 1)) && [[ ${2:-} != "$release_author" ]]; then
   # pull request's own commits, not main's since then).
   shipped=$(git diff --name-only "$base"...HEAD -- "${shipping_paths[@]}")
   if [[ -n $shipped ]]; then
-    added=$(git diff --name-only --diff-filter=A "$base"...HEAD -- changelog.d/major changelog.d/minor changelog.d/patch)
+    # Added, moved or edited: a pending fragment updated for the change counts.
+    added=$(git diff --name-only --diff-filter=AMR "$base"...HEAD -- changelog.d/major changelog.d/minor changelog.d/patch)
     excused=$(git log --format='%(trailers:key=No-changelog,valueonly)' "$base"..HEAD | grep -v '^[[:space:]]*$' || true)
     if [[ -z $added && -z $excused ]]; then
       fail "these change what ships, so add a changelog fragment (changelog.d/README.md), or a 'No-changelog: <reason>' trailer when users see no change:

@@ -12,6 +12,8 @@
 # Usage: .github/release-plan.sh
 set -euo pipefail
 
+# Byte order, so the fragments' path order is the same on every machine.
+export LC_ALL=C
 cd "$(git rev-parse --show-toplevel)"
 # shellcheck source=.github/release-lib.sh
 source .github/release-lib.sh
@@ -32,10 +34,11 @@ if [[ ! $old =~ $version_re ]]; then
   exit 1
 fi
 IFS=. read -r major minor patch <<<"$old"
+# 10#, so a part with a leading zero is read as decimal, not octal.
 case $level in
-  major) new=$((major + 1)).0.0 ;;
-  minor) new=$major.$((minor + 1)).0 ;;
-  patch) new=$major.$minor.$((patch + 1)) ;;
+  major) new=$((10#$major + 1)).0.0 ;;
+  minor) new=$((10#$major)).$((10#$minor + 1)).0 ;;
+  patch) new=$((10#$major)).$((10#$minor)).$((10#$patch + 1)) ;;
 esac
 
 if ! grep -qxF -- "$marker" CHANGELOG.md; then

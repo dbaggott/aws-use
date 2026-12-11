@@ -93,10 +93,15 @@ fragment "$repo" major break "- A break."
 check "patch and major: the major bump" plan "$repo"
 check "  … 2.0.0" out_is "1.2.3 2.0.0"
 
+repo=$(new_repo file 1.08.9)
+fragment "$repo" patch fix "- A fix."
+check "a part with a leading zero" plan "$repo"
+check "  … is read as decimal" out_is "1.08.9 1.8.10"
+
 repo=$(new_repo file 0.9.9)
 fragment "$repo" minor feature "- A feature."
 check "0.9.9 + minor" plan "$repo"
-check "  … is 0.10.0, compared as numbers" out_is "0.9.9 0.10.0"
+check "  … is 0.10.0, counted as numbers" out_is "0.9.9 0.10.0"
 
 repo=$(new_repo file 1.2.3)
 fragment "$repo" patch b-fix "- The second fix, with a \\n backslash."
@@ -169,6 +174,11 @@ check "  … naming the nested one" err_has "changelog.d/minor/nested/deep.md: a
 check "  … and the stray one" err_has "changelog.d/feature/stray.md: changelog.d/ holds only"
 
 repo=$(new_repo file 1.2.3)
+fragment "$repo" minor blank "  "
+check "an empty fragment: fails" fails cl_check "$repo"
+check "  … naming it" err_has "changelog.d/minor/blank.md: the fragment is empty"
+
+repo=$(new_repo file 1.2.3)
 mkdir -p "$repo/changelog.d" && echo readme >"$repo/changelog.d/README.md"
 check "README.md is allowed" cl_check "$repo"
 
@@ -182,6 +192,25 @@ check "  … naming the path" err_has "  src/code"
 fragment "$repo" patch fix "- A fix."
 commit "$repo" -m "Add a fragment"
 check "shipping change with a fragment: passes" cl_check "$repo" main someone
+
+repo=$(new_repo file 1.2.3)
+fragment "$repo" patch pending "- A pending fix."
+commit "$repo" -m "A pending fix"
+branch "$repo"
+echo two >"$repo/src/code"
+mkdir -p "$repo/changelog.d/minor"
+git -C "$repo" mv changelog.d/patch/pending.md changelog.d/minor/pending.md
+commit "$repo" -m "The fix grew into a feature"
+check "shipping change moving a pending fragment: passes" cl_check "$repo" main someone
+
+repo=$(new_repo file 1.2.3)
+fragment "$repo" patch pending "- A pending fix."
+commit "$repo" -m "A pending fix"
+branch "$repo"
+echo two >"$repo/src/code"
+fragment "$repo" patch pending "- A pending fix, and its follow-up."
+commit "$repo" -m "Follow up"
+check "shipping change editing a pending fragment: passes" cl_check "$repo" main someone
 
 repo=$(new_repo file 1.2.3)
 branch "$repo"
