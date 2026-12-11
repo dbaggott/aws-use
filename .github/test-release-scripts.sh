@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests release-plan.sh and changelog-check.sh on throwaway repos, each with
-# a release.conf of its own, so both ways of keeping the version are covered
-# whichever this repo uses. Prints a line per check and exits 1 if any failed.
+# Tests the release scripts on throwaway repos, each with a release.conf of its
+# own, so every kind of unit, way of keeping a version and version scheme is
+# covered whichever this repo uses. Prints a line per check and exits 1 if any
+# failed.
 #
 # Usage: .github/test-release-scripts.sh
 set -euo pipefail
@@ -10,6 +11,8 @@ scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=release-test GIT_AUTHOR_EMAIL=release-test@example.invalid
 export GIT_COMMITTER_NAME=release-test GIT_COMMITTER_EMAIL=release-test@example.invalid
+# The date release-plan.sh writes and takes a calver version's month from.
+export RELEASE_DATE=2026-03-09
 
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/release-scripts-test.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
@@ -27,40 +30,79 @@ check() {
 }
 
 # Takes the version kind (file or assignment) and a version. Makes a repo
-# with one commit on main holding the scripts, a release.conf, the version
-# and a CHANGELOG.md whose newest section is it, and prints its path.
+# with one commit on main holding the scripts, a release.conf, the version, a
+# CHANGELOG.md whose newest section is it, and a ci.yml naming the release
+# author, and prints its path.
 new_repo() {
   local repo
-  repo=$(mktemp -d "$sandbox/repo.XXXXXX")
-  mkdir -p "$repo/.github"
-  git -C "$repo" init -q -b main
-  cp "$scripts"/release-lib.sh "$scripts"/release-plan.sh "$scripts"/changelog-check.sh "$repo/.github/"
+  repo=$(new_base)
   if [[ $1 == file ]]; then
     printf '%s\n' "$2" >"$repo/VERSION"
-    printf 'version_file=VERSION\nversion_kind=file\n' >"$repo/.github/release.conf"
+    printf 'version_file=VERSION\nversion_kind=file\n' >>"$repo/.github/release.conf"
   else
     # shellcheck disable=SC2016 # $VERSION is the fixture script's own
     printf '#!/bin/sh\nVERSION="%s"\necho "$VERSION"\n' "$2" >"$repo/tool"
     chmod +x "$repo/tool"
-    printf 'version_file=tool\nversion_kind=assignment\n' >"$repo/.github/release.conf"
+    printf 'version_file=tool\nversion_kind=assignment\n' >>"$repo/.github/release.conf"
   fi
-  printf '%s\n' "shipping_paths=(src)" "release_author='repo-dbaggott[bot]'" >>"$repo/.github/release.conf"
+  printf '%s\n' units=version_file version_scheme=semver "shipping_paths=(src)" >>"$repo/.github/release.conf"
   mkdir -p "$repo/src"
   echo one >"$repo/src/code"
   printf '# Changelog\n\n## Contract\n\nNot a version.\n\n<!-- releases below -->\n\n## %s\n\n- The first release.\n' "$2" >"$repo/CHANGELOG.md"
-  git -C "$repo" add -A
-  git -C "$repo" commit -qm "Start"
+  start "$repo"
+}
+
+# Takes a version scheme and "<plugin>=<version>" pairs. Makes a repo shaped
+# like dnbg-plugins, the plugins in that order in its marketplace, each in its
+# own directory with a section in CHANGELOG.md, and prints its path.
+new_marketplace() {
+  local repo scheme=$1 pair name
+  shift
+  repo=$(new_base)
+  printf '%s\n' units=marketplace "version_scheme=$scheme" >>"$repo/.github/release.conf"
+  mkdir -p "$repo/.claude-plugin"
+  printf '# Changelog\n\n<!-- releases below -->\n' >"$repo/CHANGELOG.md"
+  for pair in "$@"; do
+    name=${pair%%=*}
+    mkdir -p "$repo/$name/.claude-plugin" "$repo/$name/skills"
+    printf '{\n  "name": "%s",\n  "version": "%s"\n}\n' "$name" "${pair#*=}" >"$repo/$name/.claude-plugin/plugin.json"
+    echo one >"$repo/$name/skills/skill.md"
+    printf '\n## %s %s — 2026-01-01\n\n- Its release.\n' "$name" "${pair#*=}" >>"$repo/CHANGELOG.md"
+  done
+  printf '%s\n' "$@" | jq -R 'split("=")[0] | {name: ., source: "./\(.)"}' | jq -s '{plugins: .}' >"$repo/.claude-plugin/marketplace.json"
+  start "$repo"
+}
+
+# Makes a repo holding the scripts, a release.conf naming the release author
+# and a ci.yml naming it, and prints its path.
+new_base() {
+  local repo
+  repo=$(mktemp -d "$sandbox/repo.XXXXXX")
+  mkdir -p "$repo/.github/workflows"
+  git -C "$repo" init -q -b main
+  cp "$scripts"/release-lib.sh "$scripts"/release-plan.sh "$scripts"/changelog-check.sh \
+    "$scripts"/release-notes.sh "$scripts"/release-ci-commit.sh "$repo/.github/"
+  printf '%s\n' "release_author='repo-dbaggott[bot]'" >"$repo/.github/release.conf"
+  printf '%s\n' "if: github.event.pull_request.user.login != 'repo-dbaggott[bot]'" >"$repo/.github/workflows/ci.yml"
   echo "$repo"
 }
 
-# Takes a repo, a level, a fragment's name and its content, and writes it.
+# Takes a repo, commits it all as main's first commit, and prints its path.
+start() {
+  git -C "$1" add -A
+  git -C "$1" commit -qm "Start"
+  echo "$1"
+}
+
+# Takes a repo, a fragment directory below changelog.d, a fragment's name and
+# its content, and writes it.
 fragment() {
   mkdir -p "$1/changelog.d/$2"
   printf '%s\n' "$4" >"$1/changelog.d/$2/$3.md"
 }
 
 plan() { (cd "$1" && .github/release-plan.sh) >"$sandbox/out" 2>"$sandbox/err"; }
-version_of() { (cd "$1" && source .github/release-lib.sh && read_version <"$version_file"); }
+version_of() { (cd "$1" && source .github/release-lib.sh && load_unit "${2:-}" && read_version <"$unit_version_file"); }
 fails() { ! "$@"; }
 out_is() { [[ $(cat "$sandbox/out") == "$1" ]]; }
 err_has() { grep -qF -- "$1" "$sandbox/err"; }
@@ -77,7 +119,7 @@ for case in "patch 1.2.4" "minor 1.3.0" "major 2.0.0"; do
   repo=$(new_repo file 1.2.3)
   fragment "$repo" "$level" change "- A $level change."
   check "$level fragment: 1.2.3 -> $want" plan "$repo"
-  check "  … printed" out_is "1.2.3 $want"
+  check "  … printed" out_is "1.2.3 -> $want"
   check "  … written" test "$(version_of "$repo")" = "$want"
 done
 
@@ -85,23 +127,23 @@ repo=$(new_repo file 1.2.3)
 fragment "$repo" patch a-fix "- A fix."
 fragment "$repo" minor b-feature "- A feature."
 check "patch and minor: the minor bump" plan "$repo"
-check "  … 1.3.0" out_is "1.2.3 1.3.0"
+check "  … 1.3.0" out_is "1.2.3 -> 1.3.0"
 
 repo=$(new_repo file 1.2.3)
 fragment "$repo" patch fix "- A fix."
 fragment "$repo" major break "- A break."
 check "patch and major: the major bump" plan "$repo"
-check "  … 2.0.0" out_is "1.2.3 2.0.0"
+check "  … 2.0.0" out_is "1.2.3 -> 2.0.0"
 
 repo=$(new_repo file 1.08.9)
 fragment "$repo" patch fix "- A fix."
 check "a part with a leading zero" plan "$repo"
-check "  … is read as decimal" out_is "1.08.9 1.8.10"
+check "  … is read as decimal" out_is "1.08.9 -> 1.8.10"
 
 repo=$(new_repo file 0.9.9)
 fragment "$repo" minor feature "- A feature."
 check "0.9.9 + minor" plan "$repo"
-check "  … is 0.10.0, counted as numbers" out_is "0.9.9 0.10.0"
+check "  … is 0.10.0, counted as numbers" out_is "0.9.9 -> 0.10.0"
 
 repo=$(new_repo file 1.2.3)
 fragment "$repo" patch b-fix "- The second fix, with a \\n backslash."
@@ -116,7 +158,7 @@ Not a version.
 
 <!-- releases below -->
 
-## 1.3.0
+## 1.3.0 — 2026-03-09
 
 - A feature.
 - The first fix,
@@ -181,7 +223,7 @@ repo=$(new_repo file 1.2.3)
 fragment "$repo" minor/nested deep "- Deep."
 fragment "$repo" feature stray "- Stray."
 check "files outside the level directories: fails" fails cl_check "$repo"
-check "  … naming the nested one" err_has "changelog.d/minor/nested/deep.md: a fragment goes directly in"
+check "  … naming the nested one" err_has "changelog.d/minor/nested/deep.md: changelog.d/ holds only"
 check "  … and the stray one" err_has "changelog.d/feature/stray.md: changelog.d/ holds only"
 
 repo=$(new_repo file 1.2.3)
@@ -274,6 +316,204 @@ branch "$repo"
 echo 1.2.4 >"$repo/VERSION"
 check "no base: only the tree checks run" fails cl_check "$repo"
 check "  … so a version change alone fails only on the newest section" fails err_has "the version moves"
+
+repo=$(new_repo file 1.2.3)
+printf 'jobs: {}\n' >"$repo/.github/workflows/ci.yml"
+check "a ci.yml not naming the release author: fails" fails cl_check "$repo"
+check "  … saying so" err_has "has no \"github.event.pull_request.user.login != 'repo-dbaggott[bot]'\""
+
+# The calver scheme
+
+for case in "2026.3.4 2026.3.5" "2026.2.9 2026.3.1" "2025.3.2 2026.3.1" "2026.3 2026.3.1"; do
+  read -r old want <<<"$case"
+  repo=$(new_marketplace calver "p=$old")
+  fragment "$repo" p change "- A change."
+  check "calver $old on $RELEASE_DATE: $want" plan "$repo"
+  check "  … printed" out_is "p $old -> $want"
+  check "  … written" test "$(version_of "$repo" p)" = "$want"
+done
+
+repo=$(new_marketplace calver p=2026.11.2)
+fragment "$repo" p change "- A change."
+check "calver in November" env RELEASE_DATE=2026-11-30 bash -c 'cd "$1" && .github/release-plan.sh >"$2"' _ "$repo" "$sandbox/out"
+check "  … counts on in its month" out_is "p 2026.11.2 -> 2026.11.3"
+
+repo=$(new_marketplace calver p=2026.3.1)
+fragment "$repo" p change "- A change."
+check "a malformed date: refused" fails env RELEASE_DATE=2026-3-9 bash -c 'cd "$1" && .github/release-plan.sh 2>/dev/null' _ "$repo"
+
+repo=$(new_base)
+printf '%s\n' units=version_file version_scheme=calver version_file=VERSION version_kind=file "shipping_paths=(src)" >>"$repo/.github/release.conf"
+echo 2026.3.1 >"$repo/VERSION"
+printf '# Changelog\n\n<!-- releases below -->\n\n## 2026.3.1\n\n- The first release.\n' >"$repo/CHANGELOG.md"
+mkdir -p "$repo/changelog.d" && echo readme >"$repo/changelog.d/README.md"
+start "$repo" >/dev/null
+check "calver for the repo itself, with only the README in changelog.d: nothing to release" plan "$repo"
+check "  … nothing printed" out_is ""
+fragment "$repo" . change "- A change."
+check "  … with a fragment beside it" plan "$repo"
+check "  … released" out_is "2026.3.1 -> 2026.3.2"
+check "  … the README kept" test -f "$repo/changelog.d/README.md"
+check "  … and out of the section" fails grep -q readme "$repo/CHANGELOG.md"
+
+# Several units: a repo shaped like dnbg-plugins.
+
+repo=$(new_marketplace calver alpha=2026.3.7 beta=2026.2.4 gamma=2026.3.1)
+fragment "$repo" beta b-second "- Beta's second change."
+fragment "$repo" beta a-first "$(printf -- '- Beta'"'"'s first change.\n\n## Migration\n\nDo a thing.\n')"
+fragment "$repo" alpha change "- Alpha's change."
+check "several plugins with fragments" plan "$repo"
+check "  … each released, in marketplace order, a plugin without fragments not" out_is "alpha 2026.3.7 -> 2026.3.8
+beta 2026.2.4 -> 2026.3.1"
+check "  … alpha's version written" test "$(version_of "$repo" alpha)" = 2026.3.8
+check "  … beta's" test "$(version_of "$repo" beta)" = 2026.3.1
+check "  … gamma's kept" test "$(version_of "$repo" gamma)" = 2026.3.1
+check "  … plugin.json still JSON with its other fields" test "$(jq -r .name "$repo/beta/.claude-plugin/plugin.json")" = beta
+expected="# Changelog
+
+<!-- releases below -->
+
+## alpha 2026.3.8 — 2026-03-09
+
+- Alpha's change.
+
+## beta 2026.3.1 — 2026-03-09
+
+- Beta's first change.
+
+## Migration
+
+Do a thing.
+- Beta's second change.
+
+## alpha 2026.3.7 — 2026-01-01"
+check "  … a section each, below the marker, in marketplace order" test "$(head -n 18 "$repo/CHANGELOG.md")" = "$expected"
+check "  … and the fragments are gone" test -z "$(find "$repo/changelog.d" -name '*.md')"
+git -C "$repo" add -A && git -C "$repo" commit -qm "auto: release"
+check "  … and the tree passes the check" cl_check "$repo"
+
+repo=$(new_marketplace semver alpha=1.2.3 beta=0.4.0)
+fragment "$repo" alpha/minor feature "- A feature."
+fragment "$repo" beta/patch fix "- A fix."
+check "semver plugins" plan "$repo"
+check "  … each bumped by its own fragments' level" out_is "alpha 1.2.3 -> 1.3.0
+beta 0.4.0 -> 0.4.1"
+
+repo=$(new_marketplace calver alpha=2026.3.1 beta=2026.3.1)
+awk '{ print } $0 == "<!-- releases below -->" { print ""; print "## alpha 2026.3.2 — 2026-03-09"; print ""; print "- By hand." }' "$repo/CHANGELOG.md" >"$sandbox/cl"
+cp "$sandbox/cl" "$repo/CHANGELOG.md"
+check "a plugin's newest section differs from its version: fails" fails cl_check "$repo"
+check "  … naming the plugin" err_has "newest alpha section, the first below '<!-- releases below -->', is '2026.3.2', and the version is '2026.3.1'"
+check "  … and not the other" fails err_has "newest beta section"
+
+repo=$(new_marketplace calver alpha=2026.3.1)
+fragment "$repo" alpha/nested deep "- Deep."
+fragment "$repo" . stray "- No plugin."
+fragment "$repo" nobody change "- No such plugin."
+fragment "$repo" alpha blank "  "
+check "plugin fragments out of place: fails" fails cl_check "$repo"
+check "  … nested" err_has "changelog.d/alpha/nested/deep.md: changelog.d/ holds only"
+check "  … directly in changelog.d" err_has "changelog.d/stray.md: changelog.d/ holds only"
+check "  … under a name no plugin has" err_has "changelog.d/nobody/change.md: changelog.d/ holds only"
+check "  … and empty" err_has "changelog.d/alpha/blank.md: the fragment is empty"
+
+repo=$(new_marketplace calver alpha=2026.3.1 beta=2026.3.1)
+fragment "$repo" alpha pending "- Another PR's pending change."
+commit "$repo" -m "Another PR"
+branch "$repo"
+echo two >"$repo/alpha/skills/skill.md"
+fragment "$repo" beta change "- Beta's change."
+commit "$repo" -m "Change alpha"
+check "a plugin changed, a fragment only for another, one pending from another PR: fails" fails cl_check "$repo" main someone
+check "  … naming the plugin" err_has "alpha: these change what ships, so add a changelog fragment in changelog.d/alpha"
+check "  … and only it" fails err_has "beta: these change"
+fragment "$repo" alpha change "- Alpha's change."
+commit "$repo" -m "Add alpha's fragment"
+check "  … with its own fragment: passes" cl_check "$repo" main someone
+
+repo=$(new_marketplace calver alpha=2026.3.1)
+branch "$repo"
+echo two >"$repo/alpha/skills/skill.md"
+commit "$repo" -m "Reword a comment" -m "No-changelog: users see no change"
+check "a plugin changed with a No-changelog trailer: passes" cl_check "$repo" main someone
+
+repo=$(new_marketplace calver alpha=2026.3.1 beta=2026.3.1)
+branch "$repo"
+jq '.version = "2026.3.2"' "$repo/beta/.claude-plugin/plugin.json" >"$sandbox/pj"
+cp "$sandbox/pj" "$repo/beta/.claude-plugin/plugin.json"
+awk '{ print } $0 == "<!-- releases below -->" { print ""; print "## beta 2026.3.2 — 2026-03-09"; print ""; print "- By hand." }' "$repo/CHANGELOG.md" >"$sandbox/cl"
+cp "$sandbox/cl" "$repo/CHANGELOG.md"
+fragment "$repo" beta change "- Beta's change."
+commit "$repo" -m "Bump beta by hand"
+check "a plugin's version changed by another author: fails" fails cl_check "$repo" main someone
+check "  … naming it" err_has "beta: the version moves from 2026.3.1 to 2026.3.2"
+check "the release PR's change to it: passes" cl_check "$repo" main 'repo-dbaggott[bot]'
+
+repo=$(new_marketplace calver alpha=2026.3.1)
+branch "$repo"
+mkdir -p "$repo/delta/.claude-plugin"
+printf '{"name": "delta", "version": "2026.3.1"}\n' >"$repo/delta/.claude-plugin/plugin.json"
+jq '.plugins += [{name: "delta", source: "./delta"}]' "$repo/.claude-plugin/marketplace.json" >"$sandbox/mj"
+cp "$sandbox/mj" "$repo/.claude-plugin/marketplace.json"
+mkdir -p "$repo/delta/skills" && echo one >"$repo/delta/skills/skill.md"
+printf '\n## delta 2026.3.1 — 2026-03-09\n\n- The first release.\n' >>"$repo/CHANGELOG.md"
+commit "$repo" -m "Add delta"
+check "a PR adding a plugin with its first section, and no fragment: passes" cl_check "$repo" main someone
+rm "$repo/CHANGELOG.md" && git -C "$repo" checkout -q main -- CHANGELOG.md
+check "  … without its first section: fails" fails cl_check "$repo"
+check "  … saying so" err_has "newest delta section, the first below '<!-- releases below -->', is '', and the version is '2026.3.1'"
+
+# release-notes.sh
+
+notes() { (cd "$1" && shift && .github/release-notes.sh "$@") >"$sandbox/out" 2>"$sandbox/err"; }
+
+repo=$(new_marketplace calver alpha=2026.3.7 beta=2026.2.4)
+fragment "$repo" beta change "$(printf -- '- Beta'"'"'s change.\n\n## Migration\n\nDo a thing.\n')"
+fragment "$repo" alpha change "- Alpha's change."
+plan "$repo"
+check "a plugin's notes" notes "$repo" 2026.3.1 beta
+check "  … are its section, its own ## headings kept, up to the next release's" out_is "- Beta's change.
+
+## Migration
+
+Do a thing."
+check "an older release's notes" notes "$repo" 2026.2.4 beta
+check "  … up to the end of the file" out_is "- Its release."
+check "a release with no section" fails notes "$repo" 2026.3.9 alpha
+check "  … says so" err_has "CHANGELOG.md has no alpha 2026.3.9 section"
+
+repo=$(new_repo file 1.2.3)
+fragment "$repo" minor feature "- A feature."
+plan "$repo"
+check "the repo's notes, under a dated heading" notes "$repo" 1.3.0
+check "  … are its section" out_is "- A feature."
+check "the repo's notes, under an undated heading" notes "$repo" 1.2.3
+check "  … are its section" out_is "- The first release."
+check "a version that prefixes another's: not found" fails notes "$repo" 1.3
+
+# release-ci-commit.sh
+
+ci_commit() { (cd "$1" && .github/release-ci-commit.sh) >"$sandbox/out" 2>"$sandbox/err"; }
+
+repo=$(new_repo file 1.2.3)
+check "no release commits: the tip" ci_commit "$repo"
+check "  … is it" out_is "$(git -C "$repo" rev-parse HEAD)"
+echo two >"$repo/src/code"
+commit "$repo" -m "A change"
+code=$(git -C "$repo" rev-parse HEAD)
+echo 1.3.0 >"$repo/VERSION"
+commit "$repo" -m "auto: release 1.2.3 -> 1.3.0"
+echo 1.3.1 >"$repo/VERSION"
+commit "$repo" -m "auto: release 1.3.0 -> 1.3.1"
+check "release commits at the tip" ci_commit "$repo"
+check "  … the newest commit below them" out_is "$code"
+git -C "$repo" checkout -qb side "$code~1"
+echo side >"$repo/src/side"
+commit "$repo" -m "auto: release on a side branch"
+git -C "$repo" checkout -q main
+git -C "$repo" merge -q --no-ff -m "Merge a side branch" side
+check "a merge commit at the tip" ci_commit "$repo"
+check "  … is it, the side branch not walked" out_is "$(git -C "$repo" rev-parse HEAD)"
 
 if ((failures)); then
   echo "$failures failed"

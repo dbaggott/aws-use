@@ -3,7 +3,8 @@ name: release
 # A merge to main that bumps VERSION, which only release-pr.yml's release PR
 # does, is a release: this workflow tags the commit
 # v<VERSION>, then GoReleaser builds the cross-platform binaries and uploads
-# them to a draft GitHub Release. Every archive then gets a build provenance
+# them to a draft GitHub Release, its notes the version's CHANGELOG.md section
+# (.github/release-notes.sh). Every archive then gets a build provenance
 # attestation, which `gh attestation verify` checks. Only after that does the
 # workflow publish the release and push the Homebrew formula GoReleaser wrote
 # to dbaggott/homebrew-tap, so nothing is public before it is attested.
@@ -57,8 +58,11 @@ jobs:
           else
             git tag "$tag"
             git push origin "$tag"
-            echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            {
+              echo "release=true"
+              echo "tag=$tag"
+              echo "version=$version"
+            } >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -67,11 +71,17 @@ jobs:
           go-version: stable
           cache: true
 
+      - name: Write the release notes
+        if: steps.tag.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: .github/release-notes.sh "$VERSION" >"$RUNNER_TEMP/notes.md"
+
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         if: steps.tag.outputs.release == 'true'
         with:
           version: v2.20.3
-          args: release --clean
+          args: release --clean --release-notes ${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

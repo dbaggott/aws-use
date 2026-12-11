@@ -22,10 +22,6 @@ archives:
 checksum:
   name_template: checksums.txt
 
-changelog:
-  use: github
-  sort: asc
-
 # The release stays a draft until the workflow has attested its archives, so
 # nothing is public before it can be verified. The workflow publishes it. A
 # re-run replaces a draft a failed run left behind rather than adding another.

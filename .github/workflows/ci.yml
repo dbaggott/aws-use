@@ -5,11 +5,25 @@ on:
   push:
     branches: [main]
 
+# A newer push to a pull request supersedes its older run, so that one is
+# cancelled. A push to main is a group of its own: GitHub holds one pending run
+# per group, so a shared group would drop the middle of a burst of merges.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 # Go is `stable`, not go.mod's minimum: the release builds with it, so CI and
 # govulncheck check the toolchain that ships.
+#
+# On the release PR and its merge, which change only the version and the
+# changelog, the jobs that test code skip and the jobs that check files run:
+# the release-pr workflow waits for main's run on the code it releases
+# instead. The release PR is told by its author, release_author in
+# .github/release.conf, which .github/changelog-check.sh checks is the login
+# below, and its merge by its message.
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -26,6 +40,9 @@ jobs:
         run: test -z "$(gofmt -l .)" || { echo "gofmt needed:"; gofmt -l .; exit 1; }
 
   test:
+    if: >-
+      github.event.pull_request.user.login != 'aws-use-dbaggott[bot]'
+      && !startsWith(github.event.head_commit.message, 'auto: release')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,6 +61,9 @@ jobs:
   # The shellenv hook must work on macOS's stock bash (3.2, the oldest we
   # support) and zsh. macos-latest ships both.
   shell:
+    if: >-
+      github.event.pull_request.user.login != 'aws-use-dbaggott[bot]'
+      && !startsWith(github.event.head_commit.message, 'auto: release')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,6 +100,9 @@ jobs:
   # install.sh against the published release, on both OSes it supports.
   # Ubuntu's /bin/sh is dash, which keeps the script POSIX.
   install-script:
+    if: >-
+      github.event.pull_request.user.login != 'aws-use-dbaggott[bot]'
+      && !startsWith(github.event.head_commit.message, 'auto: release')
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
