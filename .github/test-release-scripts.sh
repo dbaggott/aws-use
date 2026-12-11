@@ -81,7 +81,8 @@ new_base() {
   mkdir -p "$repo/.github/workflows"
   git -C "$repo" init -q -b main
   cp "$scripts"/release-lib.sh "$scripts"/release-plan.sh "$scripts"/changelog-check.sh \
-    "$scripts"/release-notes.sh "$scripts"/release-ci-commit.sh "$repo/.github/"
+    "$scripts"/release-notes.sh "$scripts"/release-ci-commit.sh "$scripts"/release-ci-covered.sh \
+    "$scripts"/release-merge.sh "$repo/.github/"
   printf '%s\n' "release_author='repo-dbaggott[bot]'" >"$repo/.github/release.conf"
   printf '%s\n' "if: github.event.pull_request.user.login != 'repo-dbaggott[bot]'" >"$repo/.github/workflows/ci.yml"
   echo "$repo"
@@ -535,6 +536,172 @@ git -C "$repo" checkout -q main
 git -C "$repo" merge -q --no-ff -m "Merge a side branch" side
 check "a merge commit at the tip" ci_commit "$repo"
 check "  … is it, the side branch not walked" out_is "$(git -C "$repo" rev-parse HEAD)"
+
+# A stand-in for gh, on PATH for the scripts below: logs each call to
+# $sandbox/gh.log, and answers what they ask from GH_* variables.
+mkdir -p "$sandbox/bin"
+cat >"$sandbox/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$GH_LOG"
+case "$1 $2" in
+  "api repos/"*) echo "${GH_PULLS:-[]}" ;;
+  "api --paginate") echo "${GH_TIMELINE:-[]}" ;;
+  "run list") echo "${GH_RUN:-}" ;;
+  "pr create") eval "${GH_ON_CREATE:-}" && [[ ${GH_CREATE:-ok} == ok ]] ;;
+  "pr merge") [[ ${GH_MERGE:-refuse} == ok ]] ;;
+  "pr checks") echo "${GH_FAILED:-}" ;;
+  "pr view") echo "${GH_STATE:-OPEN}" ;;
+  "pr close") [[ ${GH_CLOSE:-ok} == ok ]] ;;
+  *) echo "gh stub: unexpected: $*" >&2; exit 2 ;;
+esac
+STUB
+chmod +x "$sandbox/bin/gh"
+export GH_LOG=$sandbox/gh.log GITHUB_REPOSITORY=owner/repo GITHUB_SERVER_URL=https://github.example \
+  GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 RELEASE_POLL_SECONDS=0
+
+# Takes a repo, and gives it a bare clone as origin, which it prints.
+add_origin() {
+  git clone -q --bare "$1" "$1.git"
+  git -C "$1" remote add origin "$1.git"
+  git -C "$1" fetch -q origin
+  echo "$1.git"
+}
+# Takes VAR=value pairs and a command, and runs the command in a subshell with
+# them exported.
+with_env() { (while [[ $1 == *=* ]]; do export "${1?}"; shift; done; "$@"); }
+gh_called() { grep -q -- "$1" "$GH_LOG"; }
+gh_fresh() { : >"$GH_LOG"; }
+
+# release-ci-covered.sh
+
+covered() { (cd "$1" && PATH="$sandbox/bin:$PATH" .github/release-ci-covered.sh "$2") >"$sandbox/out" 2>"$sandbox/err"; }
+
+# Takes a repo and the base of PR 7's branch, and makes PR 7 off it with a
+# code change, without merging it. Prints its head.
+pr7() {
+  git -C "$1" checkout -q -b pr7 "$2"
+  echo seven >"$1/src/seven"
+  commit "$1" -m "PR 7's change"
+  git -C "$1" push -q origin HEAD:refs/pull/7/head
+  git -C "$1" rev-parse HEAD
+  git -C "$1" checkout -q main
+}
+# Takes a repo, and squash-merges pr7 onto main. Prints the merge.
+merge7() {
+  git -C "$1" merge -q --squash pr7 >/dev/null 2>&1
+  commit "$1" -m "PR 7's change (#7)"
+  git -C "$1" rev-parse HEAD
+}
+# Takes the commit PR 7 merged as, its head and its author.
+pr_json() {
+  printf '[{"number": 7, "merge_commit_sha": "%s", "head": {"sha": "%s"}, "user": {"login": "%s"}}]' "$1" "$2" "${3:-someone}"
+}
+export GH_RUN="completed success 2026-03-09T10:00:00Z https://run.example/7"
+retargeted() { printf '[{"event": "base_ref_changed", "created_at": "%s"}]' "$1"; }
+
+repo=$(new_repo file 1.2.3)
+add_origin "$repo" >/dev/null
+head=$(pr7 "$repo" main)
+echo 1.2.4 >"$repo/VERSION"
+commit "$repo" -m "auto: release 1.2.3 -> 1.2.4"
+c=$(merge7 "$repo")
+check "head lacked only a release commit: covered" with_env GH_PULLS="$(pr_json "$c" "$head")" covered "$repo" "$c"
+check "  … printing the PR's run" out_is "https://run.example/7"
+check "  … but not when the run failed" with_env GH_PULLS="$(pr_json "$c" "$head")" GH_RUN="completed failure https://run.example/7" fails covered "$repo" "$c"
+check "  … saying so" err_has "is completed failure"
+check "  … nor with no PR merged as it" with_env GH_PULLS="$(pr_json other "$head")" fails covered "$repo" "$c"
+check "  … saying so" err_has "no PR merged as $c"
+check "  … nor when its author is the release author's" with_env GH_PULLS="$(pr_json "$c" "$head" "repo-dbaggott[bot]")" fails covered "$repo" "$c"
+check "  … saying so" err_has "is by repo-dbaggott[bot]"
+check "  … nor when another PR has its head" \
+  with_env GH_PULLS="[$(pr_json "$c" "$head" | jq -c '.[0]'), {\"number\": 8, \"head\": {\"sha\": \"$head\"}}]" fails covered "$repo" "$c"
+check "  … saying so" err_has "is also the head of #8"
+check "  … nor when its base changed after its run" \
+  with_env GH_PULLS="$(pr_json "$c" "$head")" GH_TIMELINE="$(retargeted 2026-03-09T11:00:00Z)" fails covered "$repo" "$c"
+check "  … saying so" err_has "base changed at 2026-03-09T11:00:00Z"
+check "  … but still when it changed before" \
+  with_env GH_PULLS="$(pr_json "$c" "$head")" GH_TIMELINE="$(retargeted 2026-03-09T09:00:00Z)" covered "$repo" "$c"
+
+repo=$(new_repo file 1.2.3)
+add_origin "$repo" >/dev/null
+head=$(pr7 "$repo" main)
+echo other >"$repo/src/other"
+commit "$repo" -m "Another PR's change"
+other=$(git -C "$repo" rev-parse HEAD)
+c=$(merge7 "$repo")
+check "head lacked a code commit: not covered" with_env GH_PULLS="$(pr_json "$c" "$head")" fails covered "$repo" "$c"
+check "  … naming it" err_has "lacked main's $other"
+
+repo=$(new_repo file 1.2.3)
+add_origin "$repo" >/dev/null
+head=$(pr7 "$repo" main)
+c=$(merge7 "$repo")
+check "head lacked nothing: covered" with_env GH_PULLS="$(pr_json "$c" "$head")" covered "$repo" "$c"
+
+# release-merge.sh
+
+release_merge() { (cd "$1" && PATH="$sandbox/bin:$PATH" .github/release-merge.sh "1.2.3 -> 1.2.4") >"$sandbox/out" 2>"$sandbox/err"; }
+out_has() { grep -qF -- "$1" "$sandbox/out"; }
+
+# Makes a repo with an origin, a release planned in its working tree, and a
+# commit on origin's "other" branch for main to move to, and the merge
+# deadline in minutes given, 15 when not. Sets repo, origin, planned and other.
+planned_release() {
+  repo=$(new_repo file 1.2.3)
+  printf 'merge_deadline_minutes=%s\n' "${1:-15}" >>"$repo/.github/release.conf"
+  commit "$repo" -m "Deadline"
+  git -C "$repo" commit -q --allow-empty -m "Other"
+  other=$(git -C "$repo" rev-parse HEAD)
+  git -C "$repo" reset -q --hard HEAD~1
+  origin=$(add_origin "$repo")
+  git -C "$repo" push -q origin "$other:refs/heads/other"
+  planned=$(git -C "$repo" rev-parse HEAD)
+  echo 1.2.4 >"$repo/VERSION"
+  gh_fresh
+}
+planned_release
+check "main unmoved: merged" with_env GH_MERGE=ok release_merge "$repo"
+check "  … on the release commit's head" gh_called "--match-head-commit $(git -C "$repo" rev-parse HEAD)"
+check "  … which sits on the planned commit" test "$(git -C "$repo" rev-parse HEAD~1)" = "$planned"
+check "  … and says so" out_has "Merged: auto: release 1.2.3 -> 1.2.4"
+check "  … closing nothing" fails gh_called "pr close"
+
+planned_release
+git -C "$origin" update-ref refs/heads/main "$other"
+check "main moved before the push: stands down" with_env GH_MERGE=ok release_merge "$repo"
+check "  … pushing no branch" test -z "$(git -C "$origin" branch --list 'auto-release/*')"
+check "  … opening no PR" fails gh_called "pr create"
+check "  … naming the new main" out_has "::notice::main moved from $planned, which this release was planned from, to $other"
+
+planned_release
+check "main moved once the PR opened: stands down" with_env GH_MERGE=ok GH_ON_CREATE="git -C $origin update-ref refs/heads/main $other" release_merge "$repo"
+check "  … closing it" gh_called "pr close auto-release/1-1"
+check "  … merging nothing" fails gh_called "pr merge"
+check "  … naming the new main" out_has "to $other"
+
+planned_release
+check "a required check failed: closed and failed" with_env GH_FAILED=ci-required fails release_merge "$repo"
+check "  … closing it" gh_called "pr close auto-release/1-1"
+check "  … naming the check" err_has "required checks failed (ci-required)"
+
+planned_release 0
+check "the deadline passed: closed and failed" fails release_merge "$repo"
+check "  … closing it" gh_called "pr close auto-release/1-1"
+check "  … saying so" err_has "did not merge within 0 minutes"
+
+planned_release
+check "the close failed on a PR that merged meanwhile: merged" \
+  with_env GH_FAILED=ci-required GH_CLOSE=fail GH_STATE=MERGED release_merge "$repo"
+check "  … and says so" out_has "Merged: auto: release 1.2.3 -> 1.2.4"
+
+planned_release
+check "an error once the PR opened: closed and failed" \
+  with_env GH_ON_CREATE="mv $origin $origin.gone" fails release_merge "$repo"
+check "  … closing it" gh_called "pr close auto-release/1-1"
+
+planned_release
+check "opening the PR failed: failed" with_env GH_CREATE=fail fails release_merge "$repo"
+check "  … deleting the branch it pushed" test -z "$(git -C "$origin" branch --list 'auto-release/*')"
 
 if ((failures)); then
   echo "$failures failed"
