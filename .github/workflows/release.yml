@@ -1,6 +1,7 @@
 name: release
 
-# A merge to main that bumps VERSION is a release: this workflow tags the commit
+# A merge to main that bumps VERSION, which only release-pr.yml's release PR
+# does, is a release: this workflow tags the commit
 # v<VERSION>, then GoReleaser builds the cross-platform binaries and uploads
 # them to a draft GitHub Release. Every archive then gets a build provenance
 # attestation, which `gh attestation verify` checks. Only after that does the
