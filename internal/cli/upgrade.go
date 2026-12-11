@@ -23,9 +23,9 @@ import (
 )
 
 // Upgrade offer. A run never waits on the network: it reads the latest release
-// from a cache file, and when that check is a day old, or older than the
-// running version (an upgrade since), starts a detached refresh whose answer
-// the next run sees. The offer comes after the command has done its work, so
+// from a cache file, and when that check is a day old or was made by another
+// version (an upgrade since, however it was done), starts a detached refresh
+// whose answer the next run sees. The offer comes after the command has done its work, so
 // nothing is held up by it. Declining a version holds off asking
 // until a newer one is released or 30 days pass.
 
@@ -71,34 +71,46 @@ func (v version) newerThan(o version) bool { return slices.Compare(v[:], o[:]) >
 
 func (v version) String() string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2]) }
 
-// record is a version and when it was noted: the latest release and when it
-// was looked up, or the release declined and when.
+// record is a version and when it was noted: the latest release, when it was
+// looked up and by which aws-use version, or the release declined and when.
 type record struct {
 	at time.Time
 	v  version
+	by string
 }
 
-// readRecord reads "<unix seconds> <version>"; ok is false when the file is
-// missing or malformed.
+// readRecord reads "<unix seconds> <version> [<by>]"; ok is false when the
+// file is missing or malformed.
 func readRecord(path string) (record, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return record{}, false
 	}
-	at, ver, found := strings.Cut(strings.TrimSpace(string(data)), " ")
-	secs, err := strconv.ParseInt(at, 10, 64)
-	v, ok := parseVersion(ver)
-	if !found || err != nil || !ok {
+	fields := strings.Fields(string(data))
+	if len(fields) < 2 || len(fields) > 3 {
 		return record{}, false
 	}
-	return record{time.Unix(secs, 0), v}, true
+	secs, err := strconv.ParseInt(fields[0], 10, 64)
+	v, ok := parseVersion(fields[1])
+	if err != nil || !ok {
+		return record{}, false
+	}
+	r := record{at: time.Unix(secs, 0), v: v}
+	if len(fields) == 3 {
+		r.by = fields[2]
+	}
+	return r, true
 }
 
 func writeRecord(path string, r record) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return atomicfile.Write(path, fmt.Appendf(nil, "%d %s\n", r.at.Unix(), r.v), 0o600)
+	line := fmt.Sprintf("%d %s", r.at.Unix(), r.v)
+	if r.by != "" {
+		line += " " + r.by
+	}
+	return atomicfile.Write(path, []byte(line+"\n"), 0o600)
 }
 
 // upgradeCacheDir is $XDG_CACHE_HOME/aws-use, or ~/.cache/aws-use when it is
@@ -251,7 +263,7 @@ func pendingUpgrade(refresh bool) (upgradeOffer, bool) {
 
 	n := now()
 	latest, checked := readRecord(o.latestFile)
-	if refresh && (!checked || n.Sub(latest.at) >= checkInterval || latest.at.After(n) || current.newerThan(latest.v)) {
+	if refresh && (!checked || n.Sub(latest.at) >= checkInterval || latest.at.After(n) || latest.by != Version) {
 		startRefresh()
 	}
 	if !checked || !latest.v.newerThan(current) {
@@ -268,7 +280,7 @@ func pendingUpgrade(refresh bool) (upgradeOffer, bool) {
 // changes the exit status of the command it follows.
 func (o upgradeOffer) ask(ctx context.Context) {
 	fmt.Fprintf(os.Stderr, "aws-use upgrade from %s -> %s is available: %s/blob/main/CHANGELOG.md\n", o.current, o.latest, repoURL)
-	declined := record{now(), o.latest}
+	declined := record{at: now(), v: o.latest}
 	if yes, _ := ask("Upgrade now? [Y/n] ", true); !yes {
 		_ = writeRecord(o.declinedFile, declined)
 		return
@@ -288,17 +300,13 @@ func (o upgradeOffer) ask(ctx context.Context) {
 		_ = writeRecord(o.declinedFile, declined)
 		return
 	}
-	// The check that found this release is due again, so a release that
-	// follows soon after is found by the next run rather than a day later.
-	_ = writeRecord(o.latestFile, record{time.Unix(0, 0), installed})
 	fmt.Fprintf(os.Stderr, "aws-use: upgraded to %s\n", installed)
 }
 
 // refreshLatestRelease looks up the latest release and records it with the
-// time of the lookup. A failed lookup still records the attempt, keeping the
-// last known version, so an offline machine tries once a day. The running
-// version is itself a release, so the record never goes below it: an older
-// record would start a refresh on every run.
+// time of the lookup and the version that made it. A failed lookup still
+// records the attempt, keeping the last known version, so an offline machine
+// tries once a day.
 func refreshLatestRelease(ctx context.Context) error {
 	dir, err := upgradeCacheDir()
 	if err != nil {
@@ -311,13 +319,12 @@ func refreshLatestRelease(ctx context.Context) error {
 		prev, ok = readRecord(path)
 		latest = prev.v
 	}
-	if current, isRelease := parseVersion(Version); isRelease && (!ok || current.newerThan(latest)) {
-		latest, ok = current, true
-	}
 	if !ok {
-		return errors.New("no release found")
+		if latest, ok = parseVersion(Version); !ok {
+			return errors.New("no release found")
+		}
 	}
-	return writeRecord(path, record{now(), latest})
+	return writeRecord(path, record{at: now(), v: latest, by: Version})
 }
 
 // lookupLatestRelease follows the latest-release redirect to the tag it names.

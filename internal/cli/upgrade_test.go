@@ -87,13 +87,19 @@ func stubOffer(t *testing.T) *offerEnv {
 
 func (e *offerEnv) file(name string) string { return filepath.Join(e.cache, "aws-use", name) }
 
-func (e *offerEnv) put(t *testing.T, name string, at time.Time, v string) {
+// put writes a latest-release record, of a check the running version made
+// unless by says otherwise.
+func (e *offerEnv) put(t *testing.T, at time.Time, v string, by ...string) {
 	t.Helper()
 	ver, ok := parseVersion(v)
 	if !ok {
 		t.Fatalf("bad version %q", v)
 	}
-	if err := writeRecord(e.file(name), record{at, ver}); err != nil {
+	r := record{at: at, v: ver, by: Version}
+	if len(by) > 0 {
+		r.by = by[0]
+	}
+	if err := writeRecord(e.file("latest-release"), r); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -124,14 +130,25 @@ func TestOfferRefreshesOnlyAStaleCheck(t *testing.T) {
 		name    string
 		at      time.Time
 		latest  string
+		by      string
 		refresh bool
 	}{
-		{"checked an hour ago", clock.Add(-time.Hour), "1.0.0", false},
-		{"checked a day ago", clock.Add(-checkInterval), "1.0.0", true},
-		{"checked in the future", clock.Add(time.Hour), "1.0.0", true},
-		{"checked before an upgrade", clock.Add(-time.Hour), "0.9.0", true},
+		{"checked an hour ago", clock.Add(-time.Hour), "1.0.0", "1.0.0", false},
+		{"checked a day ago", clock.Add(-checkInterval), "1.0.0", "1.0.0", true},
+		{"checked in the future", clock.Add(time.Hour), "1.0.0", "1.0.0", true},
+		// However the upgrade was done: the offer, self-upgrade, or brew or
+		// install.sh by hand, to the cached release or past it.
+		{"checked before an upgrade", clock.Add(-time.Hour), "1.0.0", "0.9.0", true},
+		{"checked before an upgrade past it", clock.Add(-time.Hour), "0.9.5", "0.9.0", true},
+		{"checked before the record named its version", clock.Add(-time.Hour), "1.0.0", "", true},
 	} {
-		e.put(t, "latest-release", c.at, c.latest)
+		if c.by == "" {
+			if err := writeRecord(e.file("latest-release"), record{at: c.at, v: version{1, 0, 0}}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			e.put(t, c.at, c.latest, c.by)
+		}
 		if e.offer(t); (e.refreshes == 1) != c.refresh {
 			t.Errorf("%s: %d refreshes, want refresh %v", c.name, e.refreshes, c.refresh)
 		}
@@ -140,7 +157,7 @@ func TestOfferRefreshesOnlyAStaleCheck(t *testing.T) {
 
 func TestOfferAsksUntilDeclined(t *testing.T) {
 	e := stubOffer(t)
-	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	e.put(t, clock.Add(-time.Hour), "1.1.0")
 	_, stderr := e.offer(t)
 	if len(e.questions) != 1 || !strings.Contains(stderr, "aws-use upgrade from 1.0.0 -> 1.1.0 is available") {
 		t.Fatalf("asked %q, stderr:\n%s", e.questions, stderr)
@@ -153,9 +170,9 @@ func TestOfferAsksUntilDeclined(t *testing.T) {
 	}
 
 	for name, declined := range map[string]record{
-		"after 30 days":           {clock.Add(-declineHold), version{1, 1, 0}},
-		"a newer release":         {clock, version{1, 0, 5}},
-		"a decline in the future": {clock.Add(time.Hour), version{1, 1, 0}},
+		"after 30 days":           {at: clock.Add(-declineHold), v: version{1, 1, 0}},
+		"a newer release":         {at: clock, v: version{1, 0, 5}},
+		"a decline in the future": {at: clock.Add(time.Hour), v: version{1, 1, 0}},
 	} {
 		if err := writeRecord(e.file("declined-upgrade"), declined); err != nil {
 			t.Fatal(err)
@@ -176,7 +193,7 @@ func TestOfferNeedsATerminalAnInstallAndARelease(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := stubOffer(t)
-			e.put(t, "latest-release", clock.Add(-2*checkInterval), "1.1.0")
+			e.put(t, clock.Add(-2*checkInterval), "1.1.0")
 			set()
 			if e.offer(t); e.refreshes != 0 || len(e.questions) != 0 {
 				t.Errorf("%d refreshes, asked %q", e.refreshes, e.questions)
@@ -206,7 +223,7 @@ func TestAcceptingRunsTheInstallerOnStderr(t *testing.T) {
 	e.answer = true
 	t.Setenv("AWS_USE_VERSION", "v0.1.0")
 	serveInstaller(t, "1.1.0")
-	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	e.put(t, clock.Add(-time.Hour), "1.1.0")
 	stdout, stderr := e.offer(t)
 	if stdout != "" {
 		t.Errorf("stdout, which the shell hook evals: %q", stdout)
@@ -214,9 +231,6 @@ func TestAcceptingRunsTheInstallerOnStderr(t *testing.T) {
 	if !strings.Contains(stderr, "installer stdout PREFIX="+e.prefix+" AWS_USE_VERSION=\n") ||
 		!strings.Contains(stderr, "aws-use: upgraded to 1.1.0") {
 		t.Errorf("stderr:\n%s", stderr)
-	}
-	if r, ok := readRecord(e.file("latest-release")); !ok || r.at.Unix() != 0 {
-		t.Errorf("the check is not due again: %+v %v", r, ok)
 	}
 	if _, err := os.Stat(e.file("declined-upgrade")); err == nil {
 		t.Error("accepting recorded a decline")
@@ -227,7 +241,7 @@ func TestAnUpgradeThatInstalledNothingHoldsOff(t *testing.T) {
 	e := stubOffer(t)
 	e.answer = true
 	serveInstaller(t, "1.0.0")
-	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	e.put(t, clock.Add(-time.Hour), "1.1.0")
 	_, stderr := e.offer(t)
 	if !strings.Contains(stderr, "the upgrade did not install 1.1.0") {
 		t.Errorf("stderr:\n%s", stderr)
@@ -258,7 +272,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
-	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	e.put(t, clock.Add(-time.Hour), "1.1.0")
 	stdout, stderr := e.offer(t)
 	if stdout != "" {
 		t.Errorf("stdout, which the shell hook evals: %q", stdout)
@@ -287,21 +301,23 @@ func TestRefreshRecordsTheLatestRelease(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		r, ok := readRecord(e.file("latest-release"))
-		if !ok || r.v.String() != want || !r.at.Equal(clock) {
-			t.Errorf("%s: recorded %+v %v, want %s now", name, r, ok, want)
+		if !ok || r.v.String() != want || !r.at.Equal(clock) || r.by != Version {
+			t.Errorf("%s: recorded %+v %v, want %s now by %s", name, r, ok, want, Version)
 		}
 	}
 	check("found", "3.1.4")
 	missing = true
-	e.put(t, "latest-release", clock.Add(-2*checkInterval), "2.0.0")
+	e.put(t, clock.Add(-2*checkInterval), "2.0.0")
 	check("a failed lookup keeps the last known version", "2.0.0")
-	e.put(t, "latest-release", clock.Add(-2*checkInterval), "0.9.0")
-	check("a failed lookup records at least the running version", "1.0.0")
+	if err := os.Remove(e.file("latest-release")); err != nil {
+		t.Fatal(err)
+	}
+	check("a failed lookup with nothing known records the running version", "1.0.0")
 }
 
 func TestUnderTheHookTheOfferRunsAfterTheSwitch(t *testing.T) {
 	e := stubOffer(t)
-	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	e.put(t, clock.Add(-time.Hour), "1.1.0")
 	use, _, err := newRoot().Find([]string{"use"})
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +346,7 @@ func TestUnderTheHookTheOfferRunsAfterTheSwitch(t *testing.T) {
 
 func TestTheHooksOfferDoesNotRefreshAgain(t *testing.T) {
 	e := stubOffer(t)
-	e.put(t, "latest-release", clock.Add(-2*checkInterval), "1.1.0")
+	e.put(t, clock.Add(-2*checkInterval), "1.1.0")
 	if _, ok := pendingUpgrade(false); !ok || e.refreshes != 0 {
 		t.Errorf("offered %v, %d refreshes", ok, e.refreshes)
 	}
@@ -346,7 +362,7 @@ func TestAFailedUpgradeHoldsOff(t *testing.T) {
 	old := installerURL
 	installerURL = srv.URL
 	t.Cleanup(func() { installerURL = old })
-	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	e.put(t, clock.Add(-time.Hour), "1.1.0")
 	_, stderr := e.offer(t)
 	if !strings.Contains(stderr, "aws-use: upgrade failed") {
 		t.Errorf("stderr:\n%s", stderr)
@@ -360,7 +376,7 @@ func TestAnUpgradePastTheCachedReleaseSucceeds(t *testing.T) {
 	e := stubOffer(t)
 	e.answer = true
 	serveInstaller(t, "1.2.0")
-	e.put(t, "latest-release", clock.Add(-time.Hour), "1.1.0")
+	e.put(t, clock.Add(-time.Hour), "1.1.0")
 	if _, stderr := e.offer(t); !strings.Contains(stderr, "aws-use: upgraded to 1.2.0") {
 		t.Errorf("stderr:\n%s", stderr)
 	}
