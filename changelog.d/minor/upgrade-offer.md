@@ -1,1 +1,2 @@
-- aws-use offers to upgrade itself when a newer release is out.
+- When a newer release is out, a switch, `console` or `sync` at a terminal ends by offering to upgrade, through brew or `install.sh`, whichever installed the running copy. The check for a release runs in the background at most once a day, so no command waits on it. Declining holds off until a newer release or 30 days pass. `aws-use self-upgrade` upgrades on demand, and `AWS_USE_UPDATE_CHECK=0` turns the offer off.
+- `install.sh` run over an existing copy now says which version it replaced and leaves out the first-install setup steps.

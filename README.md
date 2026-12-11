@@ -39,6 +39,8 @@ eval "$(aws-use shellenv)"
 
 The hook also makes `au` a short alias for `aws-use`, so `au acme prod admin` works too. It leaves `au` alone when that name is already an alias, function or command; `eval "$(aws-use shellenv --no-alias)"` leaves the alias out altogether.
 
+aws-use keeps itself up to date: when a newer release is out, a switch, `console` or `sync` at a terminal ends by offering to upgrade, through brew for a Homebrew install and `install.sh` otherwise. It never waits on the network: it checks for a release in the background at most once a day, and the next run sees the answer. Declining a release holds off asking until a newer one is out or 30 days pass; `aws-use self-upgrade` upgrades at any time, and `AWS_USE_UPDATE_CHECK=0` turns the offer off.
+
 The first time you run `aws-use`, it asks for your AWS access portal's start URL, its SSO region, a default region for new profiles (pre-filled with the SSO region) and a name for the portal's session, signs you in, and syncs every account and role you can assume. The default region is written as `aws_use_default_region` on the portal's `[sso-session]` block. To add another portal later, run `aws-use sync <start-url>`; run `aws-use sync` when your access changes.
 
 <details>
@@ -65,6 +67,7 @@ Only Homebrew installs shell completions. To install by hand, download `aws-use_
 | `aws-use current` | Show the active account/role and when its session expires. |
 | `aws-use console [filter…]` | Open the AWS console for an account/role (default: the active one) without switching. When your CLI session is signed in, it checks the role the way switching does. Alias: `open`. |
 | `aws-use logout [session…]` | Sign out of every SSO session, or only the ones named: end each session on AWS, then delete its cached token and the role credentials the AWS CLI cached for its profiles, as `aws sso logout` does. Credentials a program already holds stay valid until they expire, and the browser's portal sign-in, which `console` uses, is separate. |
+| `aws-use self-upgrade` | Upgrade to the latest release: through brew for a Homebrew install, and otherwise by running `install.sh` into the directory the running copy is in. |
 | `aws-use shellenv [--no-alias]` | Print the shell hook, which also makes `au` an alias for `aws-use` unless `--no-alias` is given. |
 
 ```sh
@@ -79,6 +82,8 @@ aws-use console --print                                 # print the link instead
 | :--- | :--- |
 | `AWS_USE_PROFILE_TEMPLATE` | Name for generated profiles. Default `{session}-{account}-{role}`; tokens `{session}`, `{account}`, `{role}`. Takes effect at the next `aws-use sync`, which renames the profiles. A template without `{session}` can give two sessions' roles the same name: the session already holding a name keeps it, and `sync` warns about the role it skips. Profiles earlier versions wrote under the old default, `{account}-{role}`, are left as they are for you to delete. |
 | `AWS_USE_DEVICE_AUTH` | How to sign in. Unset, aws-use signs in with a device code on a remote or headless machine (an SSH session, or Linux with no `DISPLAY` or `WAYLAND_DISPLAY`), where the browser can't reach the local sign-in callback, and with a local browser otherwise. `0` or `false` always uses the local browser, for example when your SSH session forwards ports; any other value always uses a device code. |
+| `AWS_USE_UPDATE_CHECK` | `0` or `false` turns off the upgrade offer and its background release check. `aws-use self-upgrade` still works. |
+| `XDG_CACHE_HOME` | Where aws-use keeps the latest release it found and the release you last declined: `$XDG_CACHE_HOME/aws-use/`, or `~/.cache/aws-use/` when it's unset, on every platform. |
 | `XDG_STATE_HOME` | Where aws-use keeps the history of the roles you switch to and open the console for, which puts your most-used roles first in the picker after the active one: `$XDG_STATE_HOME/aws-use/usage.json`, or `~/.local/state/aws-use/usage.json` when it's unset, on every platform. Roles unused for 90 days drop out of it. Deleting the file resets the order. |
 
 <details>

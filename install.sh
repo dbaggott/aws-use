@@ -145,9 +145,18 @@ main() {
 
 	tar -xzf "$tmp/$asset" -C "$tmp" aws-use
 	mkdir -p "$bindir"
+	# Replacing a copy is an upgrade: the hook and PATH are already set up.
+	previous=
+	if [ -x "$bindir/aws-use" ]; then
+		previous=$("$bindir/aws-use" version 2>/dev/null) || previous=unknown
+	fi
 	install -m 0755 "$tmp/aws-use" "$bindir/aws-use"
 	installed=$("$bindir/aws-use" version) ||
 		die "installed $bindir/aws-use, but it does not run on this machine"
+	if [ -n "$previous" ]; then
+		echo "Replaced aws-use $previous with $installed at $bindir/aws-use"
+		return
+	fi
 	echo "Installed aws-use $installed to $bindir/aws-use"
 
 	# $SHELL is the login shell, not this sh, so it names the file the user

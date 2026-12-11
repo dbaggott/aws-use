@@ -229,9 +229,9 @@ func offerUpgrade(ctx context.Context) {
 	defer signal.Stop(interrupted)
 
 	fmt.Fprintf(os.Stderr, "aws-use upgrade from %s -> %s is available: %s/blob/main/CHANGELOG.md\n", current, latest.v, repoURL)
-	answer := make(chan bool, 1)
+	answer, askNow := make(chan bool, 1), ask
 	go func() {
-		yes, _ := ask("Upgrade now? [Y/n] ", true)
+		yes, _ := askNow("Upgrade now? [Y/n] ", true)
 		answer <- yes
 	}()
 	var yes bool
