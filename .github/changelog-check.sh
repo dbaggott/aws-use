@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# Checks the changelog rules in CLAUDE.md, printing each failure to stderr and
-# exiting 1 if any failed:
-#   - CHANGELOG.md's newest section, the first below its
-#     "<!-- releases below -->" line, is the version;
+# Checks the release rules, printing each failure to stderr and exiting 1 if
+# any failed. Units, fragment directories and the version schemes are
+# .github/release-lib.sh's.
+#   - .github/workflows/ci.yml names release_author, from
+#     .github/release.conf, in the condition that skips its code tests on the
+#     release PR;
+#   - CHANGELOG.md's newest section for each unit, the first below its
+#     "<!-- releases below -->" line, is the unit's version;
 #   - every file under changelog.d/ but README.md is a fragment, with a
-#     non-blank line, in changelog.d/major, changelog.d/minor or
-#     changelog.d/patch.
+#     non-blank line, in a unit's fragment directory (in a level's directory
+#     under semver).
 # Given the pull request's base, and its author unless that is the release
-# PR's (release_author in .github/release.conf), it checks the pull request's
-# commits too:
-#   - they leave the version as it was where they branched from the base;
-#   - when they change a shipping path, they add, move or edit a fragment,
-#     or one of them carries a "No-changelog: <reason>" trailer, unless the
-#     author is dependabot[bot], which can do neither, so its updates ride the
-#     next release.
+# PR's (release_author), it checks the pull request's commits too:
+#   - they leave each unit's version as it was where they branched from the
+#     base;
+#   - when they change a unit's shipping paths, they add, move or edit one of
+#     its fragments, or one of them carries a "No-changelog: <reason>"
+#     trailer, unless the author is dependabot[bot], which can do neither, so
+#     its updates ride the next release, or they add the unit, whose first
+#     CHANGELOG.md section they add by hand.
 #
 # Usage: .github/changelog-check.sh [<base> [<author login>]]
 set -euo pipefail
@@ -28,54 +33,79 @@ fail() {
   failed=1
 }
 
-version=$(read_version <"$version_file")
-# The first heading below the marker, which release-plan.sh adds each
-# release above.
-newest=$(marker=$marker awk '$0 == ENVIRON["marker"] { below = 1; next } below && /^## / { sub(/^## /, ""); print; exit }' CHANGELOG.md)
-if ! grep -qxF -- "$marker" CHANGELOG.md; then
-  fail "CHANGELOG.md has no '$marker' line, which the release adds its section below"
-elif [[ $newest != "$version" ]]; then
-  fail "CHANGELOG.md's newest section, the first below '$marker', is '$newest', and the version is '$version'"
+skip="github.event.pull_request.user.login != '$release_author'"
+if ! grep -qF -- "$skip" .github/workflows/ci.yml; then
+  fail ".github/workflows/ci.yml has no \"$skip\", which skips its code tests on the release PR"
 fi
 
+has_marker=1
+if ! grep -qxF -- "$marker" CHANGELOG.md; then
+  fail "CHANGELOG.md has no '$marker' line, which the release adds its sections below"
+  has_marker=0
+fi
+
+names=()
+append_lines names < <(units)
+# The fragment layout as case patterns, one set per unit.
+fragment_dirs=()
+for name in "${names[@]}"; do
+  load_unit "$name"
+  version=$(read_version <"$unit_version_file")
+  if ((has_marker)); then
+    newest=$(newest_section)
+    if [[ $newest != "$version" ]]; then
+      fail "CHANGELOG.md's newest ${unit:+$unit }section, the first below '$marker', is '$newest', and the version is '$version'"
+    fi
+  fi
+  append_lines fragment_dirs < <(unit_fragment_dirs)
+done
+
 while IFS= read -r f; do
-  case $f in
-    changelog.d/README.md) ;;
-    changelog.d/major/*/* | changelog.d/minor/*/* | changelog.d/patch/*/*)
-      fail "$f: a fragment goes directly in changelog.d/major, changelog.d/minor or changelog.d/patch" ;;
-    changelog.d/major/*.md | changelog.d/minor/*.md | changelog.d/patch/*.md)
-      if [[ -f $f ]] && ! grep -q '[^[:space:]]' "$f"; then
-        fail "$f: the fragment is empty, and a fragment holds the lines its release lists"
-      fi
-      ;;
-    *) fail "$f: changelog.d/ holds only <level>/<name>.md fragments, the level major, minor or patch (changelog.d/README.md)" ;;
-  esac
+  [[ $f == changelog.d/README.md ]] && continue
+  placed=0
+  for d in "${fragment_dirs[@]}"; do
+    [[ $f == "$d"/*.md && ${f#"$d"/} != */* ]] && placed=1
+  done
+  if ((!placed)); then
+    fail "$f: changelog.d/ holds only fragments, <name>.md each, in ${fragment_dirs[*]} (changelog.d/README.md)"
+  elif [[ -f $f ]] && ! grep -q '[^[:space:]]' "$f"; then
+    fail "$f: the fragment is empty, and a fragment holds the lines its release lists"
+  fi
 done < <(git ls-files --cached --others --exclude-standard -- changelog.d)
 
 if (($# >= 1)) && [[ ${2:-} != "$release_author" ]]; then
   base=$1
   branched=$(git merge-base "$base" HEAD)
-  branched_version=$(git show "$branched:$version_file" | read_version)
-  head_version=$(git show "HEAD:$version_file" | read_version)
-  if [[ $head_version != "$branched_version" ]]; then
-    fail "the version moves from $branched_version to $head_version: only the release PR changes it, and a pull request adds a changelog fragment instead (CLAUDE.md)"
-  fi
+  # Two dots for log: the pull request's own commits, not the base's since.
+  excused=$(git log --format='%(trailers:key=No-changelog,valueonly)' "$base"..HEAD | grep -v '^[[:space:]]*$' || true)
+  for name in "${names[@]}"; do
+    load_unit "$name"
+    # A unit the pull request adds has no version to keep, and its first
+    # section is its release notes.
+    git cat-file -e "$branched:$unit_version_file" 2>/dev/null || continue
+    branched_version=$(git show "$branched:$unit_version_file" | read_version)
+    head_version=$(git show "HEAD:$unit_version_file" | read_version)
+    if [[ $head_version != "$branched_version" ]]; then
+      fail "${unit:+$unit: }the version moves from $branched_version to $head_version: only the release PR changes it, and a pull request adds a changelog fragment instead (changelog.d/README.md)"
+    fi
 
-  # Three dots for diff (the changes since the branch point), two for log (the
-  # pull request's own commits, not main's since then).
-  shipped=$(git diff --name-only "$base"...HEAD -- "${shipping_paths[@]}")
-  if [[ -n $shipped && ${2:-} != 'dependabot[bot]' ]]; then
+    # Three dots for diff: the changes since the branch point.
+    shipped=$(git diff --name-only "$base"...HEAD -- "${unit_shipping[@]}")
+    [[ -n $shipped && ${2:-} != 'dependabot[bot]' && -z $excused ]] || continue
     # Added, moved or edited: a pending fragment updated for the change counts.
-    added=$(git diff --name-only --diff-filter=AMR "$base"...HEAD -- changelog.d/major changelog.d/minor changelog.d/patch)
-    excused=$(git log --format='%(trailers:key=No-changelog,valueonly)' "$base"..HEAD | grep -v '^[[:space:]]*$' || true)
-    if [[ -z $added && -z $excused ]]; then
-      fail "these change what ships, so add a changelog fragment (changelog.d/README.md), or a 'No-changelog: <reason>' trailer when users see no change:
+    dirs=()
+    append_lines dirs < <(unit_fragment_dirs)
+    if [[ -z $(git diff --name-only --diff-filter=AMR "$base"...HEAD -- "${dirs[@]}") ]]; then
+      fail "${unit:+$unit: }these change what ships, so add a changelog fragment in $unit_fragments (changelog.d/README.md), or a 'No-changelog: <reason>' trailer when users see no change:
   ${shipped//$'\n'/$'\n'  }"
     fi
-  fi
+  done
 fi
 
 if ((failed)); then
   exit 1
 fi
-echo "ok: changelog $version"
+for name in "${names[@]}"; do
+  load_unit "$name"
+  echo "ok: changelog ${unit:+$unit }$(read_version <"$unit_version_file")"
+done
