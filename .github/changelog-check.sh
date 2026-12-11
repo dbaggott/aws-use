@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the changelog rules in CLAUDE.md, printing each failure to stderr and
 # exiting 1 if any failed:
-#   - CHANGELOG.md's newest version section is the version;
+#   - CHANGELOG.md's newest section, the first below its
+#     "<!-- releases below -->" line, is the version;
 #   - every file under changelog.d/ but README.md is a fragment, with a
 #     non-blank line, in changelog.d/major, changelog.d/minor or
 #     changelog.d/patch.
@@ -27,9 +28,13 @@ fail() {
 }
 
 version=$(read_version <"$version_file")
-newest=$(sed -nE '/^## [0-9]+\.[0-9]+\.[0-9]+$/{s/^## //p;q;}' CHANGELOG.md)
-if [[ $newest != "$version" ]]; then
-  fail "CHANGELOG.md's newest version section is '$newest', and the version is '$version'"
+# The first heading below the marker, which release-plan.sh adds each
+# release above.
+newest=$(marker=$marker awk '$0 == ENVIRON["marker"] { below = 1; next } below && /^## / { sub(/^## /, ""); print; exit }' CHANGELOG.md)
+if ! grep -qxF -- "$marker" CHANGELOG.md; then
+  fail "CHANGELOG.md has no '$marker' line, which the release adds its section below"
+elif [[ $newest != "$version" ]]; then
+  fail "CHANGELOG.md's newest section, the first below '$marker', is '$newest', and the version is '$version'"
 fi
 
 while IFS= read -r f; do

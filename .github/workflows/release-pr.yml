@@ -91,7 +91,9 @@ jobs:
           set -euo pipefail
           # shellcheck source=/dev/null
           source .github/release.conf
-          branch="auto-release/$GITHUB_RUN_ID"
+          # With the attempt, so a re-run of a failed run never meets the
+          # branch an earlier attempt pushed.
+          branch="auto-release/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           title="auto: release $OLD -> $NEW"
 
           git config user.name "github-actions[bot]"

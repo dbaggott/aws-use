@@ -103,7 +103,7 @@ make shelltest   # run the hook under bash 3.2 and zsh
 make install     # install the checkout's build to ~/.local/bin; or PREFIX=/usr/local
 ```
 
-**Releasing:** a PR that bumps `VERSION`, with a matching section at the top of [`CHANGELOG.md`](CHANGELOG.md), releases when it merges to `main`. CI tags `v<VERSION>`, builds and attests the archives, then publishes the GitHub Release and updates the Homebrew formula.
+**Releasing:** a PR that changes what users get adds a changelog fragment ([`changelog.d/README.md`](changelog.d/README.md)). After it merges to `main`, the `release-pr` workflow takes the next `VERSION`, folds the fragments into [`CHANGELOG.md`](CHANGELOG.md), and opens a release PR that merges itself once CI passes. That merge is the release: CI tags `v<VERSION>`, builds and attests the archives, then publishes the GitHub Release and updates the Homebrew formula.
 </details>
 
 ## Security

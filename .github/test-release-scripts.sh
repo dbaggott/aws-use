@@ -164,7 +164,18 @@ check "tree checks pass on a valid tree, skipping ## Contract" cl_check "$repo"
 repo=$(new_repo file 1.2.3)
 echo 1.2.4 >"$repo/VERSION"
 check "newest section differs from the version: fails" fails cl_check "$repo"
-check "  … naming both" err_has "newest version section is '1.2.3', and the version is '1.2.4'"
+check "  … naming both" err_has "is '1.2.3', and the version is '1.2.4'"
+
+repo=$(new_repo file 1.2.3)
+awk '{ print } $0 == "<!-- releases below -->" { print ""; print "## v1.2.4"; print ""; print "- By hand." }' "$repo/CHANGELOG.md" >"$sandbox/cl"
+cp "$sandbox/cl" "$repo/CHANGELOG.md"
+check "a malformed heading below the marker: fails" fails cl_check "$repo"
+check "  … naming it" err_has "is 'v1.2.4', and the version is '1.2.3'"
+
+repo=$(new_repo file 1.2.3)
+grep -vxF '<!-- releases below -->' "$repo/CHANGELOG.md" >"$sandbox/cl" && cp "$sandbox/cl" "$repo/CHANGELOG.md"
+check "no marker: fails" fails cl_check "$repo"
+check "  … saying so" err_has "CHANGELOG.md has no '<!-- releases below -->' line"
 
 repo=$(new_repo file 1.2.3)
 fragment "$repo" minor/nested deep "- Deep."
