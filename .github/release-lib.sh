@@ -22,6 +22,15 @@ semver_re='^[0-9]+\.[0-9]+\.[0-9]+$'
 # of its own.
 release_heading_re='^## ([^ ]+ )?[0-9]+\.[0-9]+\.[0-9]+( — .*)?$'
 
+# Takes an array's name, and appends stdin's lines to it. Stands in for
+# mapfile, which the bash 3.2 that macOS runs as bash lacks.
+append_lines() {
+  local line
+  while IFS= read -r line; do
+    eval "$1+=(\"\$line\")"
+  done
+}
+
 # Prints the units' names, one per line, in the order their sections are
 # listed in a release. The repo itself is the one unit with an empty name.
 units() {

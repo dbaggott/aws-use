@@ -161,16 +161,34 @@ Not a version.
 ## 1.3.0 — 2026-03-09
 
 - A feature.
+
 - The first fix,
   over two lines.
+
 - The second fix, with a \\n backslash.
 
 ## 1.2.3
 
 - The first release."
-check "the section goes below the marker, fragments in path order, text as written" \
+check "the section goes below the marker, fragments in path order, a blank line between them, text as written" \
   test "$(cat "$repo/CHANGELOG.md")" = "$expected"
 check "  … and the fragments are gone" test -z "$(find "$repo/changelog.d" -name '*.md')"
+
+repo=$(new_repo file 1.2.3)
+fragment "$repo" patch a-prose "$(printf 'The first fragment.\n\nIts last paragraph.\n')"
+fragment "$repo" patch b-prose "The second fragment's paragraph."
+plan "$repo"
+expected="## 1.2.4 — 2026-03-09
+
+The first fragment.
+
+Its last paragraph.
+
+The second fragment's paragraph.
+
+## 1.2.3"
+check "prose fragments: one's last paragraph stays apart from the next's first" \
+  test "$(sed -n '/^## 1\.2\.4/,/^## 1\.2\.3$/p' "$repo/CHANGELOG.md")" = "$expected"
 
 repo=$(new_repo assignment 2.4.3)
 fragment "$repo" minor feature "- A feature."
@@ -335,11 +353,13 @@ done
 
 repo=$(new_marketplace calver p=2026.11.2)
 fragment "$repo" p change "- A change."
+# shellcheck disable=SC2016 # $1 and $2 are bash -c's own
 check "calver in November" env RELEASE_DATE=2026-11-30 bash -c 'cd "$1" && .github/release-plan.sh >"$2"' _ "$repo" "$sandbox/out"
 check "  … counts on in its month" out_is "p 2026.11.2 -> 2026.11.3"
 
 repo=$(new_marketplace calver p=2026.3.1)
 fragment "$repo" p change "- A change."
+# shellcheck disable=SC2016 # $1 is bash -c's own
 check "a malformed date: refused" fails env RELEASE_DATE=2026-3-9 bash -c 'cd "$1" && .github/release-plan.sh 2>/dev/null' _ "$repo"
 
 repo=$(new_base)
@@ -384,10 +404,11 @@ expected="# Changelog
 ## Migration
 
 Do a thing.
+
 - Beta's second change.
 
 ## alpha 2026.3.7 — 2026-01-01"
-check "  … a section each, below the marker, in marketplace order" test "$(head -n 18 "$repo/CHANGELOG.md")" = "$expected"
+check "  … a section each, below the marker, in marketplace order" test "$(head -n 19 "$repo/CHANGELOG.md")" = "$expected"
 check "  … and the fragments are gone" test -z "$(find "$repo/changelog.d" -name '*.md')"
 git -C "$repo" add -A && git -C "$repo" commit -qm "auto: release"
 check "  … and the tree passes the check" cl_check "$repo"

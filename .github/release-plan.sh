@@ -76,19 +76,22 @@ next_version() {
   esac
 }
 
-entry='' summary=() consumed=()
-mapfile -t names < <(units)
+entry='' summary=() consumed=() names=()
+append_lines names < <(units)
 for name in "${names[@]}"; do
   load_unit "$name"
-  mapfile -t fragments < <(unit_fragment_files)
+  fragments=()
+  append_lines fragments < <(unit_fragment_files)
   ((${#fragments[@]})) || continue
   old=$(read_version <"$unit_version_file")
   new=$(next_version "$old" "${fragments[@]}")
-  # A fragment's trailing blank lines are dropped, so the section's lines run
-  # on from one fragment to the next.
+  # A fragment's trailing blank lines are dropped, and one blank line separates
+  # it from the next, so a fragment's last paragraph never runs into the next
+  # one's first.
   entry+=$(
-    printf '\n%s%s — %s\n\n' "$(heading_prefix)" "$new" "$date"
+    printf '\n%s%s — %s\n' "$(heading_prefix)" "$new" "$date"
     for f in "${fragments[@]}"; do
+      echo
       awk '{ line[NR] = $0 } NF { last = NR } END { for (i = 1; i <= last; i++) print line[i] }' "$f"
     done
   )$'\n'

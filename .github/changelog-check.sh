@@ -44,7 +44,8 @@ if ! grep -qxF -- "$marker" CHANGELOG.md; then
   has_marker=0
 fi
 
-mapfile -t names < <(units)
+names=()
+append_lines names < <(units)
 # The fragment layout as case patterns, one set per unit.
 fragment_dirs=()
 for name in "${names[@]}"; do
@@ -56,7 +57,7 @@ for name in "${names[@]}"; do
       fail "CHANGELOG.md's newest ${unit:+$unit }section, the first below '$marker', is '$newest', and the version is '$version'"
     fi
   fi
-  mapfile -t -O "${#fragment_dirs[@]}" fragment_dirs < <(unit_fragment_dirs)
+  append_lines fragment_dirs < <(unit_fragment_dirs)
 done
 
 while IFS= read -r f; do
@@ -92,7 +93,8 @@ if (($# >= 1)) && [[ ${2:-} != "$release_author" ]]; then
     shipped=$(git diff --name-only "$base"...HEAD -- "${unit_shipping[@]}")
     [[ -n $shipped && ${2:-} != 'dependabot[bot]' && -z $excused ]] || continue
     # Added, moved or edited: a pending fragment updated for the change counts.
-    mapfile -t dirs < <(unit_fragment_dirs)
+    dirs=()
+    append_lines dirs < <(unit_fragment_dirs)
     if [[ -z $(git diff --name-only --diff-filter=AMR "$base"...HEAD -- "${dirs[@]}") ]]; then
       fail "${unit:+$unit: }these change what ships, so add a changelog fragment in $unit_fragments (changelog.d/README.md), or a 'No-changelog: <reason>' trailer when users see no change:
   ${shipped//$'\n'/$'\n'  }"
