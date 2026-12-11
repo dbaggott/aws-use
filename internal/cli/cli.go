@@ -31,7 +31,10 @@ var Version = "dev"
 const defaultProfileTemplate = "{session}-{account}-{role}"
 
 func Execute() {
-	err := newRoot().Execute()
+	cmd, err := newRoot().ExecuteC()
+	if err == nil && offersUpgrade(cmd) {
+		offerUpgrade(context.Background())
+	}
 	code, report := exitStatus(err)
 	if report {
 		fmt.Fprintln(os.Stderr, "aws-use:", err)
@@ -118,6 +121,8 @@ shell hook also makes "au" an alias for aws-use, unless "au" is taken.`,
 		newConsoleCmd(),
 		newLogoutCmd(),
 		newShellenvCmd(),
+		newSelfUpgradeCmd(),
+		newRefreshLatestReleaseCmd(),
 		// Hidden from help/completion (still runnable): the --version flag covers it.
 		&cobra.Command{
 			Use:    "version",
@@ -148,7 +153,9 @@ func newShellenvCmd() *cobra.Command {
 
 // commandWords is every name and alias of a root subcommand, lowercased,
 // help and completion included. `aws-use <word>` runs that command, so a
-// session with such a name can't be picked with `aws-use <name>`.
+// session with such a name can't be picked with `aws-use <name>`. Internal
+// commands, named "__…", are left out: aws-use runs them itself, never
+// through the hook, and no session name starts with "_".
 func commandWords() map[string]bool {
 	root := newRoot()
 	// Execute adds these two; the set must hold them before it runs.
@@ -156,6 +163,9 @@ func commandWords() map[string]bool {
 	root.InitDefaultCompletionCmd()
 	words := map[string]bool{}
 	for _, c := range root.Commands() {
+		if strings.HasPrefix(c.Name(), "__") {
+			continue
+		}
 		for _, w := range append([]string{c.Name()}, c.Aliases...) {
 			words[strings.ToLower(w)] = true
 		}
