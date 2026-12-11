@@ -49,8 +49,9 @@ jobs:
     # the run that a release PR's own merge starts, which skips, would still
     # evict a pending run. A run lost to the group's single pending slot loses
     # nothing, because its fragments stay on main for the next run.
-    # Not release.yml's group, so the publish run that a release PR's merge
-    # starts never waits behind the run waiting for that merge.
+    # release.yml has no group, since every step of it is safe alongside
+    # another run. Giving it this one would make the publish run a release
+    # PR's merge starts wait behind the run waiting for that merge.
     concurrency:
       group: release-pr
       cancel-in-progress: false

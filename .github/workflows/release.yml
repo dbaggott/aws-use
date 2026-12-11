@@ -1,7 +1,7 @@
 name: release
 
 # A merge to main that bumps VERSION, which only release-pr.yml's release PR
-# does, is a release: this workflow tags the commit
+# does, is a release: this workflow tags the commit that set VERSION
 # v<VERSION>, then GoReleaser builds the cross-platform binaries and uploads
 # them to a draft GitHub Release, its notes the version's CHANGELOG.md section
 # (.github/release-notes.sh). Every archive then gets a build provenance
@@ -15,10 +15,17 @@ name: release
 # A re-run finds the tag and skips the rest, and only the run that built the
 # archives may attest them, so a failure before publishing means a fresh run:
 # nothing is public, so delete the tag and re-run (the re-run replaces the
-# draft release). The tap checkout and formula commit come before publishing,
-# so a bad TAP_GITHUB_TOKEN fails while the release is still a draft. If only
-# the final push to the tap fails, the release is out and attested: download
-# the run's `formula` artifact and commit it to the tap by hand.
+# draft release). The tap checkout comes before publishing, so a bad
+# TAP_GITHUB_TOKEN fails while the release is still a draft. If only the final
+# push to the tap fails, the release is out and attested: download the run's
+# `formula` artifact and commit it to the tap by hand.
+#
+# No concurrency group: GitHub keeps one pending run per group, so a burst of
+# release merges would lose a run, and with it a version's release. Instead
+# every step is safe alongside another run. A run whose tag push loses to a
+# concurrent run's takes the release as that run's, and the formula step
+# writes only when the tap holds an older version, so the tap never moves
+# backwards.
 #
 # Releases build on the newest stable Go rather than go.mod's minimum, so each
 # one ships the latest stdlib security fixes.
@@ -55,15 +62,41 @@ jobs:
           if git rev-parse "$tag" >/dev/null 2>&1; then
             echo "Tag $tag already exists; nothing to release."
             echo "release=false" >> "$GITHUB_OUTPUT"
-          else
-            git tag "$tag"
-            git push origin "$tag"
-            {
-              echo "release=true"
-              echo "tag=$tag"
-              echo "version=$version"
-            } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          # The newest commit that changed how often the version appears is
+          # the one that set it, whichever commit started this run.
+          set_at="$(git log -1 --format=%H --pickaxe-regex -S"^${version//./\\.}\$" -- VERSION)"
+          if [[ -z $set_at ]]; then
+            echo "::error::No commit on main sets VERSION to $version."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Annotated, with the run in its message, so a concurrent run's tag
+          # is a different object and its push is rejected rather than
+          # reported up to date.
+          git tag -a "$tag" "$set_at" -m "aws-use $version (run $GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT)"
+          if ! git push origin "refs/tags/$tag"; then
+            remote="$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)"
+            if [[ -z $remote ]]; then
+              echo "::error::Pushing $tag failed, and the remote has no such tag."
+              exit 1
+            fi
+            # A push that reached the remote but reported failure is ours.
+            if [[ $remote != "$(git rev-parse "refs/tags/$tag")" ]]; then
+              echo "A concurrent run tagged $tag; it releases it."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          # GoReleaser builds the commit checked out, which must be the tag's.
+          git checkout --quiet "$tag"
+          {
+            echo "release=true"
+            echo "tag=$tag"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.tag.outputs.release == 'true'
@@ -97,18 +130,6 @@ jobs:
           token: ${{ secrets.TAP_GITHUB_TOKEN }}
           path: tap
 
-      - name: Commit the Homebrew formula
-        if: steps.tag.outputs.release == 'true'
-        working-directory: tap
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          cp ../dist/homebrew/Formula/aws-use.rb Formula/aws-use.rb
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/aws-use.rb
-          git commit -m "Brew formula update for aws-use version $TAG"
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.tag.outputs.release == 'true'
         with:
@@ -120,9 +141,46 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+        run: |
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          # A concurrent run for an older version may publish after a newer
+          # one, so Latest goes to the newest published version, not this one.
+          newest="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName' | sort -V | tail -1)"
+          gh release edit "$newest" --repo "$GITHUB_REPOSITORY" --latest
 
       - name: Push the Homebrew formula
         if: steps.tag.outputs.release == 'true'
         working-directory: tap
-        run: git push
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # A push another release's run beat is retried from the tap's new
+          # tip; a rebase would conflict, since both rewrite the same lines.
+          for attempt in 1 2 3 4 5; do
+            # The version the tap has is in its first url line; none is older.
+            current=""
+            if [[ -f Formula/aws-use.rb ]]; then
+              current="$(sed -nE '/^[[:space:]]*url /{s#.*/v([0-9]+\.[0-9]+\.[0-9]+).*#\1#p;q;}' Formula/aws-use.rb)"
+              if [[ -z $current ]]; then
+                echo "::error::Could not read the version in the tap's Formula/aws-use.rb."
+                exit 1
+              fi
+            fi
+            if [[ -n $current && $(printf '%s\n' "$current" "$VERSION" | sort -V | tail -1) == "$current" ]]; then
+              echo "The tap already has aws-use $current, not older than $VERSION; leaving it."
+              exit 0
+            fi
+            cp ../dist/homebrew/Formula/aws-use.rb Formula/aws-use.rb
+            git add Formula/aws-use.rb
+            git commit -m "Brew formula update for aws-use version $TAG"
+            git push && exit 0
+            echo "Push $attempt failed; checking again from the tap's tip."
+            git fetch origin
+            git reset --hard '@{u}'
+          done
+          echo "::error::Could not push the formula to the tap in 5 attempts."
+          exit 1
