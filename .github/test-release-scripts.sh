@@ -266,7 +266,7 @@ repo=$(new_repo file 1.2.3)
 branch "$repo"
 echo 1.2.4 >"$repo/VERSION"
 check "no base: only the tree checks run" fails cl_check "$repo"
-check "  … so a version change alone fails only on the newest section" bash -c '! grep -qF "the version moves" "$1"' _ "$sandbox/err"
+check "  … so a version change alone fails only on the newest section" fails err_has "the version moves"
 
 if ((failures)); then
   echo "$failures failed"
