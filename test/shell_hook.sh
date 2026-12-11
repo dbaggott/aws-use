@@ -62,6 +62,9 @@ check "passthrough (sync)" "PASSTHROUGH: sync dnbg" "$(aws-use sync dnbg)"
 check "passthrough (console)" "PASSTHROUGH: console prod" "$(aws-use console prod)"
 check "passthrough (open)" "PASSTHROUGH: open --print" "$(aws-use open --print)"
 check "passthrough (logout)" "PASSTHROUGH: logout dnbg" "$(aws-use logout dnbg)"
+# `self-upgrade` must pass through, or its installer and brew output would be
+# eval'd as the switch's export line.
+check "passthrough (self-upgrade)" "PASSTHROUGH: self-upgrade" "$(aws-use self-upgrade)"
 unset AWS_PROFILE; aws-use >/dev/null 2>&1; check "bare switch" "switched-interactive" "${AWS_PROFILE:-}"
 unset AWS_PROFILE; aws-use dnbg admin >/dev/null 2>&1; check "query switch" "switched-dnbg" "${AWS_PROFILE:-}"
 # `login` is no longer a command, so the hook runs it as a switch filter word.

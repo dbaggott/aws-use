@@ -123,6 +123,16 @@ jobs:
           PREFIX="$RUNNER_TEMP/latest" sh install.sh | tee "$RUNNER_TEMP/latest.out"
           grep -F 'Verified build provenance' "$RUNNER_TEMP/latest.out"
           "$RUNNER_TEMP/latest/bin/aws-use" version
+      - name: Installing over a copy replaces it without the setup note
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AWS_USE_VERSION=v0.1.6 PREFIX="$RUNNER_TEMP/over" sh install.sh
+          PREFIX="$RUNNER_TEMP/over" sh install.sh | tee "$RUNNER_TEMP/over.out"
+          grep -F 'Replaced aws-use 0.1.6 with ' "$RUNNER_TEMP/over.out"
+          if grep -F 'Finish by' "$RUNNER_TEMP/over.out"; then
+            echo "::error::an upgrade printed the first-install setup note"; exit 1
+          fi
       - name: Install pinned attested version, verifying provenance
         env:
           GH_TOKEN: ${{ github.token }}
