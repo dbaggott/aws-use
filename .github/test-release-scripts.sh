@@ -361,7 +361,8 @@ pr_event 'repo-dbaggott[bot]'
 check "  … the release PR's author taken from the event: passes" with_env "${pr_run[@]}" cl_check "$repo"
 check "  … printing it" out_has "pull request run: base origin/main, author repo-dbaggott[bot]"
 pr_event someone
-check "  … a base given wins over the run's" with_env "${pr_run[@]}" GITHUB_BASE_REF=gone cl_check "$repo" main 'repo-dbaggott[bot]'
+check "  … a base given wins over the run's" fails with_env "${pr_run[@]}" GITHUB_BASE_REF=gone cl_check "$repo" main other
+check "  … checking the commits against it" err_has "the version moves from 1.2.3 to 1.2.4"
 check "  … printing no run line" fails out_has "pull request run"
 check "a push run, no arguments: the tree alone" with_env "${pr_run[@]}" GITHUB_EVENT_NAME=push cl_check "$repo"
 check "  … printing no run line" fails out_has "pull request run"
@@ -377,6 +378,11 @@ check "  … naming the fetch depth it needs" err_has "origin/gone, is not in th
 printf '{"pull_request": {}}\n' >"$sandbox/event.json"
 check "a pull request run whose event has no author: fails" fails with_env "${pr_run[@]}" cl_check "$repo"
 check "  … saying so" err_has "has no .pull_request.user.login"
+printf 'not json\n' >"$sandbox/event.json"
+echo 1.2.4 >"$repo/VERSION"
+check "a pull request run whose event file is not JSON: fails" fails with_env "${pr_run[@]}" cl_check "$repo"
+check "  … saying so" err_has "has no .pull_request.user.login"
+check "  … and still checking the tree" err_has "is '1.2.3', and the version is '1.2.4'"
 check "a pull request run with no event file: fails" fails with_env "${pr_run[@]}" GITHUB_EVENT_PATH="$sandbox/none.json" cl_check "$repo"
 check "  … saying so" err_has "has no .pull_request.user.login"
 

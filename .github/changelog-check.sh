@@ -43,7 +43,8 @@ if (($# == 0)) && [[ ${GITHUB_ACTIONS:-} == true ]] &&
   run="a $GITHUB_EVENT_NAME run"
   pr_author=
   if [[ -r ${GITHUB_EVENT_PATH:-} ]]; then
-    pr_author=$(jq -r '.pull_request.user.login // empty' "$GITHUB_EVENT_PATH")
+    # A file jq can't read prints jq's error, then fails below like a missing login.
+    pr_author=$(jq -r '.pull_request.user.login // empty' "$GITHUB_EVENT_PATH") || pr_author=
   fi
   if [[ -z ${GITHUB_BASE_REF:-} ]]; then
     fail "$run has no GITHUB_BASE_REF, so its pull request checks have no base"
