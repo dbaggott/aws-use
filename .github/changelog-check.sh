@@ -19,6 +19,11 @@
 #     trailer, unless the author is dependabot[bot], which can do neither, so
 #     its updates ride the next release, or they add the unit, whose first
 #     CHANGELOG.md section they add by hand.
+# Given no arguments, a GitHub Actions run of a pull_request or
+# pull_request_target event takes the base and author from the run, and prints
+# them: origin/$GITHUB_BASE_REF, which needs the checkout's fetch-depth: 0,
+# and the event's pull_request.user.login, read with jq. A run missing either
+# fails. Anywhere else, as on a push, no arguments check the tree alone.
 #
 # Usage: .github/changelog-check.sh [<base> [<author login>]]
 set -euo pipefail
@@ -32,6 +37,25 @@ fail() {
   echo "$1" >&2
   failed=1
 }
+
+if (($# == 0)) && [[ ${GITHUB_ACTIONS:-} == true ]] &&
+  [[ ${GITHUB_EVENT_NAME:-} == pull_request || ${GITHUB_EVENT_NAME:-} == pull_request_target ]]; then
+  run="a $GITHUB_EVENT_NAME run"
+  pr_author=
+  if [[ -r ${GITHUB_EVENT_PATH:-} ]]; then
+    pr_author=$(jq -r '.pull_request.user.login // empty' "$GITHUB_EVENT_PATH")
+  fi
+  if [[ -z ${GITHUB_BASE_REF:-} ]]; then
+    fail "$run has no GITHUB_BASE_REF, so its pull request checks have no base"
+  elif ! git rev-parse -q --verify "origin/$GITHUB_BASE_REF^{commit}" >/dev/null; then
+    fail "$run's base, origin/$GITHUB_BASE_REF, is not in the checkout: check out with fetch-depth: 0"
+  elif [[ -z $pr_author ]]; then
+    fail "$run's event file, GITHUB_EVENT_PATH '${GITHUB_EVENT_PATH:-}', has no .pull_request.user.login"
+  else
+    set -- "origin/$GITHUB_BASE_REF" "$pr_author"
+    echo "pull request run: base $1, author $2"
+  fi
+fi
 
 skip="github.event.pull_request.user.login != '$release_author'"
 if ! grep -qF -- "$skip" .github/workflows/ci.yml; then
