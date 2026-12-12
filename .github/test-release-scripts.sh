@@ -13,6 +13,9 @@ export GIT_AUTHOR_NAME=release-test GIT_AUTHOR_EMAIL=release-test@example.invali
 export GIT_COMMITTER_NAME=release-test GIT_COMMITTER_EMAIL=release-test@example.invalid
 # The date release-plan.sh writes and takes a calver version's month from.
 export RELEASE_DATE=2026-03-09
+# What changelog-check.sh reads to tell a pull request's run in GitHub
+# Actions, which this suite runs in too.
+unset GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_BASE_REF GITHUB_EVENT_PATH
 
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/release-scripts-test.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
@@ -106,7 +109,9 @@ plan() { (cd "$1" && .github/release-plan.sh) >"$sandbox/out" 2>"$sandbox/err"; 
 version_of() { (cd "$1" && source .github/release-lib.sh && load_unit "${2:-}" && read_version <"$unit_version_file"); }
 fails() { ! "$@"; }
 out_is() { [[ $(cat "$sandbox/out") == "$1" ]]; }
+out_has() { grep -qF -- "$1" "$sandbox/out"; }
 err_has() { grep -qF -- "$1" "$sandbox/err"; }
+with_env() { (while [[ $1 == *=* ]]; do export "${1?}"; shift; done; "$@"); }
 
 # release-plan.sh
 
@@ -335,6 +340,51 @@ branch "$repo"
 echo 1.2.4 >"$repo/VERSION"
 check "no base: only the tree checks run" fails cl_check "$repo"
 check "  … so a version change alone fails only on the newest section" fails err_has "the version moves"
+
+# A pull_request run in GitHub Actions against main, its event file written by
+# pr_event, which takes the pull request author's login.
+pr_run=(GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=main "GITHUB_EVENT_PATH=$sandbox/event.json")
+pr_event() { printf '{"pull_request": {"user": {"login": "%s"}}}\n' "$1" >"$sandbox/event.json"; }
+
+repo=$(new_repo file 1.2.3)
+git -C "$repo" update-ref refs/remotes/origin/main main
+branch "$repo"
+echo 1.2.4 >"$repo/VERSION"
+awk '{ print } $0 == "<!-- releases below -->" { print ""; print "## 1.2.4"; print ""; print "- Bumped by hand." }' "$repo/CHANGELOG.md" >"$sandbox/cl"
+cp "$sandbox/cl" "$repo/CHANGELOG.md"
+commit "$repo" -m "Bump by hand"
+pr_event someone
+check "a pull request run, no arguments: checks the commits against origin/<base>" fails with_env "${pr_run[@]}" cl_check "$repo"
+check "  … printing the base and author it took" out_is "pull request run: base origin/main, author someone"
+check "  … the version change failing" err_has "the version moves from 1.2.3 to 1.2.4"
+pr_event 'repo-dbaggott[bot]'
+check "  … the release PR's author taken from the event: passes" with_env "${pr_run[@]}" cl_check "$repo"
+check "  … printing it" out_has "pull request run: base origin/main, author repo-dbaggott[bot]"
+pr_event someone
+check "  … a base given wins over the run's" fails with_env "${pr_run[@]}" GITHUB_BASE_REF=gone cl_check "$repo" main other
+check "  … checking the commits against it" err_has "the version moves from 1.2.3 to 1.2.4"
+check "  … printing no run line" fails out_has "pull request run"
+check "a push run, no arguments: the tree alone" with_env "${pr_run[@]}" GITHUB_EVENT_NAME=push cl_check "$repo"
+check "  … printing no run line" fails out_has "pull request run"
+check "a pull_request_target run takes its base too" fails with_env "${pr_run[@]}" GITHUB_EVENT_NAME=pull_request_target cl_check "$repo"
+check "  … printing it" out_has "pull request run: base origin/main, author someone"
+
+repo=$(new_repo file 1.2.3)
+git -C "$repo" update-ref refs/remotes/origin/main main
+check "a pull request run with no GITHUB_BASE_REF: fails" fails with_env "${pr_run[@]}" GITHUB_BASE_REF= cl_check "$repo"
+check "  … saying so" err_has "a pull_request run has no GITHUB_BASE_REF"
+check "a pull request run whose base is not in the checkout: fails" fails with_env "${pr_run[@]}" GITHUB_BASE_REF=gone cl_check "$repo"
+check "  … naming the fetch depth it needs" err_has "origin/gone, is not in the checkout: check out with fetch-depth: 0"
+printf '{"pull_request": {}}\n' >"$sandbox/event.json"
+check "a pull request run whose event has no author: fails" fails with_env "${pr_run[@]}" cl_check "$repo"
+check "  … saying so" err_has "has no .pull_request.user.login"
+printf 'not json\n' >"$sandbox/event.json"
+echo 1.2.4 >"$repo/VERSION"
+check "a pull request run whose event file is not JSON: fails" fails with_env "${pr_run[@]}" cl_check "$repo"
+check "  … saying so" err_has "has no .pull_request.user.login"
+check "  … and still checking the tree" err_has "is '1.2.3', and the version is '1.2.4'"
+check "a pull request run with no event file: fails" fails with_env "${pr_run[@]}" GITHUB_EVENT_PATH="$sandbox/none.json" cl_check "$repo"
+check "  … saying so" err_has "has no .pull_request.user.login"
 
 repo=$(new_repo file 1.2.3)
 printf 'jobs: {}\n' >"$repo/.github/workflows/ci.yml"
@@ -568,7 +618,6 @@ add_origin() {
 }
 # Takes VAR=value pairs and a command, and runs the command in a subshell with
 # them exported.
-with_env() { (while [[ $1 == *=* ]]; do export "${1?}"; shift; done; "$@"); }
 gh_called() { grep -q -- "$1" "$GH_LOG"; }
 gh_fresh() { : >"$GH_LOG"; }
 
@@ -641,7 +690,6 @@ check "head lacked nothing: covered" with_env GH_PULLS="$(pr_json "$c" "$head")"
 # release-merge.sh
 
 release_merge() { (cd "$1" && PATH="$sandbox/bin:$PATH" .github/release-merge.sh "1.2.3 -> 1.2.4") >"$sandbox/out" 2>"$sandbox/err"; }
-out_has() { grep -qF -- "$1" "$sandbox/out"; }
 
 # Makes a repo with an origin, a release planned in its working tree, and a
 # commit on origin's "other" branch for main to move to, and the merge

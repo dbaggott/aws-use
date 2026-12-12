@@ -93,10 +93,7 @@ jobs:
       - name: Test the release scripts
         run: .github/test-release-scripts.sh
       - name: Check the changelog rules
-        env:
-          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
-        run: .github/changelog-check.sh ${BASE:+"$BASE" "$AUTHOR"}
+        run: .github/changelog-check.sh
 
   # install.sh against the published release, on both OSes it supports.
   # Ubuntu's /bin/sh is dash, which keeps the script POSIX.
