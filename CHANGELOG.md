@@ -2,6 +2,10 @@
 
 <!-- releases below -->
 
+## 1.2.1 — 2026-12-18
+
+- Accepting the upgrade offer, or running `aws-use self-upgrade`, on a Homebrew install no longer has Homebrew ask for confirmation a second time.
+
 ## 1.2.0 — 2026-12-11
 
 - When a newer release is out, a switch, `console` or `sync` at a terminal ends by offering to upgrade, through brew or `install.sh`, whichever installed the running copy. The check for a release runs in the background at most once a day, so no command waits on it. Declining holds off until a newer release or 30 days pass. `aws-use self-upgrade` upgrades on demand, and `AWS_USE_UPDATE_CHECK=0` turns the offer off.
