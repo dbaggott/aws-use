@@ -262,7 +262,7 @@ case "$1" in
   --repository) echo "%[1]s/tap" ;;
   --prefix) echo "%[1]s" ;;
   upgrade)
-    echo "brew stdout: $*"
+    echo "brew stdout: $* no-ask=${HOMEBREW_NO_ASK:-}"
     mkdir -p "%[1]s/bin"
     printf '#!/bin/sh\necho 1.1.0\n' >"%[1]s/bin/aws-use"
     chmod +x "%[1]s/bin/aws-use" ;;
@@ -277,7 +277,7 @@ esac
 	if stdout != "" {
 		t.Errorf("stdout, which the shell hook evals: %q", stdout)
 	}
-	if !strings.Contains(stderr, "brew stdout: upgrade aws-use") || !strings.Contains(stderr, "aws-use: upgraded to 1.1.0") {
+	if !strings.Contains(stderr, "brew stdout: upgrade aws-use no-ask=1") || !strings.Contains(stderr, "aws-use: upgraded to 1.1.0") {
 		t.Errorf("stderr:\n%s", stderr)
 	}
 }

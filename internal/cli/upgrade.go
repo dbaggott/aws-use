@@ -372,7 +372,12 @@ func brewUpgrade(ctx context.Context) error {
 		_ = exec.CommandContext(ctx, "git", "-C", repo, "pull", "--ff-only", "--quiet").Run()
 	}
 	fmt.Fprintln(os.Stderr, "aws-use: running brew upgrade aws-use...")
-	return toStderr(exec.CommandContext(ctx, "brew", "upgrade", "aws-use")).Run()
+	cmd := toStderr(exec.CommandContext(ctx, "brew", "upgrade", "aws-use"))
+	// The user has already chosen to upgrade, so brew's ask mode is not to ask
+	// again. The variable, unlike --yes, is harmless to a brew that predates
+	// ask mode.
+	cmd.Env = append(os.Environ(), "HOMEBREW_NO_ASK=1")
+	return cmd.Run()
 }
 
 // tapRepository is the local clone of the tap aws-use's formula comes from, or
