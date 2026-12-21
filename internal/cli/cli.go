@@ -31,7 +31,7 @@ var Version = "dev"
 const defaultProfileTemplate = "{session}-{account}-{role}"
 
 func Execute() {
-	cmd, err := newRoot().ExecuteC()
+	cmd, err := run(os.Args[1:])
 	if err == nil {
 		offerAfter(context.Background(), cmd)
 	}
@@ -57,6 +57,45 @@ func exitStatus(err error) (code int, report bool) {
 	default:
 		return 1, true
 	}
+}
+
+// run runs the command args name, offering args as the command to rerun with
+// a device code when a browser sign-in can't be completed (withRerun).
+func run(args []string) (*cobra.Command, error) {
+	root := newRoot()
+	root.SetArgs(args)
+	return root.ExecuteContextC(withRerun(context.Background(), args))
+}
+
+// rerunKey is the context key of the command withRerun records.
+type rerunKey struct{}
+
+// withRerun records args, without the program name, as the aws-use command
+// that does again what the user asked for: what a browser sign-in under ctx
+// offers to run with a device code instead, for when it opened out of the
+// user's reach.
+func withRerun(ctx context.Context, args []string) context.Context {
+	return context.WithValue(ctx, rerunKey{}, args)
+}
+
+// rerunFrom is the command withRerun recorded in ctx.
+func rerunFrom(ctx context.Context) []string {
+	args, _ := ctx.Value(rerunKey{}).([]string)
+	return args
+}
+
+// switchArgs is the arguments that run the switch with query: query itself,
+// after "use" when its first word would otherwise run a command, and after "--"
+// when a word would otherwise be read as a flag.
+func switchArgs(query []string) []string {
+	var lead []string
+	if len(query) > 0 && commandWords()[strings.ToLower(query[0])] {
+		lead = append(lead, "use")
+	}
+	if slices.ContainsFunc(query, func(w string) bool { return strings.HasPrefix(w, "-") }) {
+		lead = append(lead, "--")
+	}
+	return append(lead, query...)
 }
 
 func newRoot() *cobra.Command {
@@ -178,6 +217,8 @@ func commandWords() map[string]bool {
 // session alone, and prints `export AWS_PROFILE=...` to stdout (everything else goes to
 // stderr so the shell hook can eval stdout cleanly).
 func runUse(ctx context.Context, query []string) error {
+	// The shell hook runs the switch as "use", which the user didn't type.
+	ctx = withRerun(ctx, switchArgs(query))
 	sessions, err := portals(ctx)
 	if err != nil {
 		return err
@@ -193,12 +234,12 @@ func runUse(ctx context.Context, query []string) error {
 
 	// The catalog needs no token, but the AWS CLI and SDKs only refresh one
 	// silently, so log in here rather than leave the next `aws` command to fail.
-	rerun := switchCommand(len(sessions) > 1, p)
-	token, err := acquireToken(ctx, session.Name, session.StartURL, session.Region, rerun)
+	ctx = withRerun(ctx, switchArgs(switchCommand(len(sessions) > 1, p)))
+	token, err := acquireToken(ctx, session.Name, session.StartURL, session.Region, rerunFrom(ctx))
 	if err != nil {
 		return err
 	}
-	if p, err = verifyRole(ctx, session, p, token, search, "switching", true, rerun); err != nil {
+	if p, err = verifyRole(ctx, session, p, token, search, "switching", true); err != nil {
 		return err
 	}
 
@@ -227,10 +268,10 @@ func runUse(ctx context.Context, query []string) error {
 // acquireToken is sso.AcquireToken, swapped out by tests.
 var acquireToken = sso.AcquireToken
 
-// switchCommand is the switch's arguments that name p outright: its account ID
-// and role name, both whole fields of p alone in its session, after its session's
-// name when withSession, since a session word narrows the list only when there
-// is more than one session.
+// switchCommand is the switch query that names p outright: its account ID and
+// role name, which as whole fields match p alone in its session, after its
+// session's name when withSession, since a session word narrows the list only
+// when there is more than one session.
 func switchCommand(withSession bool, p awsconfig.Profile) []string {
 	words := []string{p.AccountID, p.RoleName}
 	if withSession {

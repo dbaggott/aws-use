@@ -159,7 +159,7 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 			misconfigured[i] = true
 			continue
 		}
-		tokens[i], how[i], failed[i] = signIn(ctx, s, adding)
+		tokens[i], how[i], failed[i] = signIn(ctx, s)
 		if errors.Is(failed[i], errDeclined) {
 			declined[i] = true
 			switch {
@@ -278,11 +278,7 @@ var (
 // one, or else a browser sign-in, after asking first when there is a terminal
 // to ask on. A declined sign-in returns errDeclined, so a dead portal doesn't
 // hold up the rest of the sync.
-//
-// For a browser sign-in that can't be completed, it offers to rerun the
-// session's sync, or, when adding, the start URL's, since the session isn't in
-// the config yet.
-func signIn(ctx context.Context, s awsconfig.SSOSession, adding bool) (token, how string, err error) {
+func signIn(ctx context.Context, s awsconfig.SSOSession) (token, how string, err error) {
 	switch tok, src := silentToken(ctx, s.Name, s.StartURL, s.Region); src {
 	case sso.Cached, sso.Unrenewable:
 		return tok, "signed in (cached token)", nil
@@ -292,11 +288,7 @@ func signIn(ctx context.Context, s awsconfig.SSOSession, adding bool) (token, ho
 	if yes, asked := ask(fmt.Sprintf("%s: sign-in needed (%s). Sign in now? [Y/n] ", s.Name, s.StartURL), true); asked && !yes {
 		return "", "", errDeclined
 	}
-	rerun := []string{"sync", s.Name}
-	if adding {
-		rerun = []string{"sync", s.StartURL}
-	}
-	tok, err := login(ctx, s.Name, s.StartURL, s.Region, rerun)
+	tok, err := login(ctx, s.Name, s.StartURL, s.Region, rerunFrom(ctx))
 	if err != nil {
 		return "", "", err
 	}

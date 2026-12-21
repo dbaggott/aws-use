@@ -21,11 +21,10 @@ var roleCheckTimeout = 10 * time.Second
 //
 // A role that is gone is re-synced out of the catalog and the picker reopens on
 // the rest, with search typed in. A refused token signs in again and checks
-// once more, when mayLogin allows a browser sign-in, offering rerun as sso.Login
-// does; a second refusal, a failed sign-in, or any other failure only warns: the
-// check detects a stale catalog and doesn't gate access. action names what
-// happens next, for the warning.
-func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile, token, search, action string, mayLogin bool, rerun []string) (awsconfig.Profile, error) {
+// once more, when mayLogin allows a browser sign-in; a second refusal, a failed
+// sign-in, or any other failure only warns: the check detects a stale catalog
+// and doesn't gate access. action names what happens next, for the warning.
+func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile, token, search, action string, mayLogin bool) (awsconfig.Profile, error) {
 	block, ok := awsconfig.ProfileInfo(p.Name)
 	if !ok || block.AccountID == "" || block.RoleName == "" {
 		return p, fmt.Errorf("profile %s has no sso_account_id/sso_role_name in %s", p.Name, awsconfig.Path())
@@ -33,7 +32,7 @@ func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile
 	status, err := checkRole(ctx, s, block, token)
 	if status == sso.TokenInvalid && mayLogin {
 		fmt.Fprintf(os.Stderr, "%s: AWS rejected the SSO token\n", s.Name)
-		if token, err = login(ctx, s.Name, s.StartURL, s.Region, rerun); err == nil {
+		if token, err = login(ctx, s.Name, s.StartURL, s.Region, rerunFrom(ctx)); err == nil {
 			status, err = checkRole(ctx, s, block, token)
 		} else {
 			status = sso.CheckFailed

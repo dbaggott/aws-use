@@ -8,8 +8,14 @@ import (
 	"github.com/dbaggott/aws-use/internal/sso"
 )
 
-// switchRerun switches to the role choose with the picker, and returns the
-// command the switch's sign-in would offer to run again.
+// runArgs runs args as Execute runs the command line.
+func runArgs(args ...string) func() error {
+	return func() error { _, err := run(args); return err }
+}
+
+// switchRerun switches to the role choose with the picker, through the shell
+// hook's "use", and returns the command the switch's sign-in offers to run
+// again.
 func switchRerun(t *testing.T, choose string) []string {
 	t.Helper()
 	interactive = func() bool { return true }
@@ -19,21 +25,22 @@ func switchRerun(t *testing.T, choose string) []string {
 		rerun = r
 		return "token", nil
 	}
-	if out, stderr, err := capture(t, use()); err != nil || out != "export AWS_PROFILE="+choose+"\n" {
+	if out, stderr, err := capture(t, runArgs("use")); err != nil || out != "export AWS_PROFILE="+choose+"\n" {
 		t.Fatalf("switch to %s: %q, %v\n%s", choose, out, err, stderr)
 	}
 	return rerun
 }
 
-// assertRerunSwitches checks that rerun, run without a terminal, switches to
-// want: the words name the role outright rather than open the picker.
+// assertRerunSwitches checks that rerun, run as typed without a terminal,
+// switches to want: the words name the role outright rather than open the
+// picker, and no word is taken for a command or a flag.
 func assertRerunSwitches(t *testing.T, rerun []string, want string) {
 	t.Helper()
 	interactive = func() bool { return false }
 	seen := stubPicker(t, "")
-	out, stderr, err := capture(t, use(rerun...))
+	out, stderr, err := capture(t, runArgs(rerun...))
 	if err != nil || out != "export AWS_PROFILE="+want+"\n" || len(*seen) != 0 {
-		t.Errorf("aws-use %v: %q, %v, %d pickers; want %s\n%s", rerun, out, err, len(*seen), want, stderr)
+		t.Errorf("aws-use %q: %q, %v, %d pickers; want %s\n%s", rerun, out, err, len(*seen), want, stderr)
 	}
 }
 
@@ -46,7 +53,7 @@ func TestSwitchRerunNamesTheRoleAcrossSessions(t *testing.T) {
 	} {
 		rerun := switchRerun(t, profile)
 		if !reflect.DeepEqual(rerun, want) {
-			t.Errorf("%s: rerun %v, want %v", profile, rerun, want)
+			t.Errorf("%s: rerun %q, want %q", profile, rerun, want)
 		}
 		assertRerunSwitches(t, rerun, profile)
 	}
@@ -64,9 +71,33 @@ func TestSwitchRerunWithOneSession(t *testing.T) {
 	}
 	rerun := switchRerun(t, "acme-prod-Admin")
 	if want := []string{"111111111111", "Admin"}; !reflect.DeepEqual(rerun, want) {
-		t.Errorf("rerun %v, want %v", rerun, want)
+		t.Errorf("rerun %q, want %q", rerun, want)
 	}
 	assertRerunSwitches(t, rerun, "acme-prod-Admin")
+}
+
+// A session named like a command, or a role that looks like a flag, still
+// switches when the rerun is run as typed.
+func TestSwitchRerunKeepsWordsAsQuery(t *testing.T) {
+	writeConfig(t, "[sso-session sync]\nsso_start_url = https://acme.awsapps.com/start\nsso_region = us-east-1\n\n"+
+		"[sso-session beta]\nsso_start_url = https://beta.awsapps.com/start\nsso_region = us-west-2\n")
+	acmeAPI, betaAPI, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin", "-ops")
+	betaAPI.grant("333333333333", "beta-prod", "Admin", "-ops")
+	if stderr, err := syncAll(t); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	for profile, want := range map[string][]string{
+		"acme-prod-Admin": {"use", "sync", "111111111111", "Admin"},
+		"beta-prod--ops":  {"--", "beta", "333333333333", "-ops"},
+		"acme-prod--ops":  {"use", "--", "sync", "111111111111", "-ops"},
+	} {
+		rerun := switchRerun(t, profile)
+		if !reflect.DeepEqual(rerun, want) {
+			t.Errorf("%s: rerun %q, want %q", profile, rerun, want)
+		}
+		assertRerunSwitches(t, rerun, profile)
+	}
 }
 
 // stubLogin replaces the browser sign-in with one that records the command
@@ -82,31 +113,56 @@ func stubLogin(t *testing.T) *[][]string {
 	return &reruns
 }
 
-func TestSyncRerunNamesTheSession(t *testing.T) {
+// A sync offers itself again as typed: every session's sign-in in a sync of
+// them all offers that sync, not the session's own.
+func TestSyncRerunIsTheSyncTyped(t *testing.T) {
 	writeConfig(t, twoPortals)
 	stubAWS(t)
 	answers(t, map[string]bool{"acme: sign-in needed": true, "beta: sign-in needed": true})
 	reruns := stubLogin(t)
-	if stderr, err := syncAll(t); err != nil {
-		t.Fatalf("sync: %v\n%s", err, stderr)
-	}
-	if want := [][]string{{"sync", "acme"}, {"sync", "beta"}}; !reflect.DeepEqual(*reruns, want) {
-		t.Errorf("reruns %v, want %v", *reruns, want)
+	for _, args := range [][]string{{"sync"}, {"sync", "beta"}} {
+		*reruns = nil
+		if _, stderr, err := capture(t, runArgs(args...)); err != nil {
+			t.Fatalf("%q: %v\n%s", args, err, stderr)
+		}
+		for _, r := range *reruns {
+			if !reflect.DeepEqual(r, args) {
+				t.Errorf("%q: rerun %q", args, r)
+			}
+		}
+		if len(*reruns) == 0 {
+			t.Errorf("%q: no sign-in", args)
+		}
 	}
 }
 
-// A portal being added isn't in the config yet, so its own sync can't be rerun
-// by session name.
-func TestAddingSyncRerunNamesTheStartURL(t *testing.T) {
-	writeConfig(t, "")
-	stubAWS(t)
-	prompts(t, map[string][]string{titleRegion: {"us-east-1"}, titleDefault: {""}, titleName: {""}})
+// A switch that first syncs a session never synced offers the switch, not the
+// sync, so the rerun goes on to switch.
+func TestSyncInsideASwitchOffersTheSwitch(t *testing.T) {
+	writeConfig(t, twoPortals)
+	acmeAPI, _, _ := stubAWS(t)
+	acmeAPI.grant("111111111111", "acme-prod", "Admin")
+	interactive = func() bool { return true }
 	answers(t, map[string]bool{"acme: sign-in needed": true})
 	reruns := stubLogin(t)
-	if stderr, err := syncAll(t, "https://acme.awsapps.com/start/#/"); err != nil {
-		t.Fatalf("sync: %v\n%s", err, stderr)
+	if out, stderr, err := capture(t, runArgs("use", "acme", "admin")); err != nil || out != "export AWS_PROFILE=acme-prod-Admin\n" {
+		t.Fatalf("switch: %q, %v\n%s", out, err, stderr)
 	}
-	if want := [][]string{{"sync", "https://acme.awsapps.com/start"}}; !reflect.DeepEqual(*reruns, want) {
-		t.Errorf("reruns %v, want %v", *reruns, want)
+	if want := [][]string{{"acme", "admin"}}; !reflect.DeepEqual(*reruns, want) {
+		t.Errorf("reruns %q, want %q", *reruns, want)
+	}
+}
+
+func TestSwitchArgs(t *testing.T) {
+	for _, c := range []struct{ query, want []string }{
+		{nil, nil},
+		{[]string{"prod", "admin"}, []string{"prod", "admin"}},
+		{[]string{"ls", "admin"}, []string{"use", "ls", "admin"}},
+		{[]string{"prod", "-ops"}, []string{"--", "prod", "-ops"}},
+		{[]string{"Console", "-ops"}, []string{"use", "--", "Console", "-ops"}},
+	} {
+		if got := switchArgs(c.query); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("switchArgs(%q) = %q, want %q", c.query, got, c.want)
+		}
 	}
 }

@@ -74,7 +74,7 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 	// The console signs in through the browser's own portal session, so check
 	// the role only with a CLI token that needs no browser.
 	if token, src := silentToken(ctx, session.Name, session.StartURL, session.Region); src != sso.NoToken {
-		if ar, err = verifyRole(ctx, session, ar, token, search, "opening", false, nil); err != nil {
+		if ar, err = verifyRole(ctx, session, ar, token, search, "opening", false); err != nil {
 			return err
 		}
 	}
