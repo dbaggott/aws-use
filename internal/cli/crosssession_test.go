@@ -17,7 +17,7 @@ import (
 func tokensFor(t *testing.T) *[]string {
 	t.Helper()
 	var sessions []string
-	acquireToken = func(_ context.Context, session, _, _ string) (string, error) {
+	acquireToken = func(_ context.Context, session, _, _ string, _ []string) (string, error) {
 		sessions = append(sessions, session)
 		return "token", nil
 	}
@@ -216,7 +216,7 @@ func TestConsoleListsEverySessionWithoutSigningIn(t *testing.T) {
 		}
 		return "token", sso.Cached
 	}
-	acquireToken = func(_ context.Context, session, _, _ string) (string, error) {
+	acquireToken = func(_ context.Context, session, _, _ string, _ []string) (string, error) {
 		t.Errorf("console acquired a token for %s", session)
 		return "", errors.New("no tokens")
 	}

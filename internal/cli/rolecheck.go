@@ -32,7 +32,7 @@ func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile
 	status, err := checkRole(ctx, s, block, token)
 	if status == sso.TokenInvalid && mayLogin {
 		fmt.Fprintf(os.Stderr, "%s: AWS rejected the SSO token\n", s.Name)
-		if token, err = login(ctx, s.Name, s.StartURL, s.Region); err == nil {
+		if token, err = login(ctx, s.Name, s.StartURL, s.Region, rerunFrom(ctx)); err == nil {
 			status, err = checkRole(ctx, s, block, token)
 		} else {
 			status = sso.CheckFailed

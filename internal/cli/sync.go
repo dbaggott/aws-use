@@ -288,7 +288,7 @@ func signIn(ctx context.Context, s awsconfig.SSOSession) (token, how string, err
 	if yes, asked := ask(fmt.Sprintf("%s: sign-in needed (%s). Sign in now? [Y/n] ", s.Name, s.StartURL), true); asked && !yes {
 		return "", "", errDeclined
 	}
-	tok, err := login(ctx, s.Name, s.StartURL, s.Region)
+	tok, err := login(ctx, s.Name, s.StartURL, s.Region, rerunFrom(ctx))
 	if err != nil {
 		return "", "", err
 	}

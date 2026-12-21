@@ -162,13 +162,14 @@ func writeToken(sessionName string, t cachedToken) error {
 // AcquireToken returns a usable access token for a session: a cached or
 // silently refreshed one, else an interactive login. A token that still works
 // but can't be renewed signs in too, since the user is at the keyboard now and
-// would otherwise hit the ended session in the middle of their work.
-func AcquireToken(ctx context.Context, sessionName, startURL, region string) (string, error) {
+// would otherwise hit the ended session in the middle of their work. rerun is
+// as for Login.
+func AcquireToken(ctx context.Context, sessionName, startURL, region string, rerun []string) (string, error) {
 	switch tok, src := SilentToken(ctx, sessionName, startURL, region); src {
 	case Cached, Refreshed:
 		return tok, nil
 	}
-	return Login(ctx, sessionName, startURL, region)
+	return Login(ctx, sessionName, startURL, region, rerun)
 }
 
 // TokenSource is where SilentToken found a token.
@@ -222,19 +223,44 @@ func SilentToken(ctx context.Context, sessionName, startURL, region string) (str
 // remote or headless machine, where that callback is out of the browser's
 // reach. AWS_USE_DEVICE_AUTH overrides the choice: 0 or false forces the
 // browser flow, and any other non-empty value forces the device code.
-func Login(ctx context.Context, sessionName, startURL, region string) (string, error) {
+//
+// rerun is the aws-use command, without the program name, that signs in to the
+// same session again and goes on to what the user asked for. The browser flow
+// offers it with AWS_USE_DEVICE_AUTH=1 in front, for when the browser opened
+// where the user can't reach it, such as a remote machine the headless check
+// took for a local one.
+func Login(ctx context.Context, sessionName, startURL, region string, rerun []string) (string, error) {
 	// The browser comes up over the terminal, so say which portal it is for,
 	// and why, before it does.
 	fmt.Fprintf(os.Stderr, "%s: no valid SSO session; signing in (%s)\n", sessionName, startURL)
-	return loginFlow(ctx, sessionName, startURL, region)
+	return loginFlow(ctx, sessionName, startURL, region, rerun)
 }
 
 // loginFlow runs the interactive sign-in Login announces. Swapped out by tests.
-var loginFlow = func(ctx context.Context, sessionName, startURL, region string) (string, error) {
+var loginFlow = func(ctx context.Context, sessionName, startURL, region string, rerun []string) (string, error) {
 	if device, detected := useDeviceCode(os.Getenv, runtime.GOOS, os.Stderr); device {
 		return loginDeviceCode(ctx, sessionName, startURL, region, !detected)
 	}
-	return loginPKCE(ctx, sessionName, startURL, region)
+	return loginPKCE(ctx, sessionName, startURL, region, rerun)
+}
+
+// deviceCodeRerun is the command that runs rerun with device-code sign-in,
+// quoted for a POSIX shell.
+func deviceCodeRerun(rerun []string) string {
+	words := []string{"AWS_USE_DEVICE_AUTH=1", "aws-use"}
+	for _, w := range rerun {
+		words = append(words, shellQuote(w))
+	}
+	return strings.Join(words, " ")
+}
+
+// shellQuote quotes w as one word for a POSIX shell, leaving it bare when
+// nothing in it is special to the shell.
+func shellQuote(w string) string {
+	if w != "" && strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@%+=:,./_-") == "" {
+		return w
+	}
+	return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
 }
 
 // useDeviceCode is whether to sign in with a device code, and whether the
@@ -559,7 +585,7 @@ func firstCause(errs []error) error {
 // receive the code on a local 127.0.0.1 callback, and exchange it (with the PKCE
 // verifier) for an access + refresh token. Mirrors `aws sso login`, and the
 // refresh token is what enables silent renewal.
-func loginPKCE(ctx context.Context, sessionName, startURL, region string) (string, error) {
+func loginPKCE(ctx context.Context, sessionName, startURL, region string, rerun []string) (string, error) {
 	// Bind the loopback callback first so we know the redirect URI to register.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -618,6 +644,7 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 
 	fmt.Fprintf(os.Stderr, "Opening %s\n", authURL)
 	fmt.Fprintln(os.Stderr, "Complete the sign-in in your browser…")
+	fmt.Fprintf(os.Stderr, "Not at this machine's screen? Press Ctrl-C and run: %s\n", deviceCodeRerun(rerun))
 	_ = browser.Open(authURL)
 
 	var code string
@@ -630,7 +657,7 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string) (strin
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-time.After(5 * time.Minute):
-		return "", errors.New("timed out waiting for browser sign-in")
+		return "", fmt.Errorf("timed out waiting for browser sign-in; to sign in from another device, run: %s", deviceCodeRerun(rerun))
 	}
 
 	tok, err := oidc.CreateToken(ctx, &ssooidc.CreateTokenInput{
