@@ -52,7 +52,7 @@ func stubPicker(t *testing.T, choose string) *[]picked {
 func countLogins(t *testing.T) *int {
 	t.Helper()
 	n := 0
-	login = func(context.Context, string, string, string) (string, error) { n++; return "fresh", nil }
+	login = func(context.Context, string, string, string, []string) (string, error) { n++; return "fresh", nil }
 	return &n
 }
 
@@ -264,7 +264,7 @@ func TestSwitchWhenTheSignInFails(t *testing.T) {
 	acmeAPI, _, tr := syncedAPIs(t)
 	acmeAPI.check = checkAnswers(errTokenRefused)
 	n := 0
-	login = func(context.Context, string, string, string) (string, error) {
+	login = func(context.Context, string, string, string, []string) (string, error) {
 		n++
 		return "", errors.New("sign-in declined")
 	}

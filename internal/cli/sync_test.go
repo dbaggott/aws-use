@@ -222,9 +222,9 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		tr.mu.Unlock()
 		return &ssoClient{stubSSO: byRegion[region]}, nil
 	}
-	acquireToken = func(context.Context, string, string, string) (string, error) { return "token", nil }
+	acquireToken = func(context.Context, string, string, string, []string) (string, error) { return "token", nil }
 	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "token", sso.Cached }
-	login = func(_ context.Context, session, _, _ string) (string, error) {
+	login = func(_ context.Context, session, _, _ string, _ []string) (string, error) {
 		t.Errorf("unexpected browser sign-in to %s", session)
 		return "", errors.New("no browser in tests")
 	}
@@ -476,7 +476,7 @@ func TestSyncAsksBeforeABrowserSignIn(t *testing.T) {
 		return "", sso.NoToken
 	}
 	var signedIn []string
-	login = func(_ context.Context, session, _, _ string) (string, error) {
+	login = func(_ context.Context, session, _, _ string, _ []string) (string, error) {
 		signedIn = append(signedIn, session)
 		return "token", nil
 	}
@@ -628,7 +628,7 @@ func TestSyncWithoutATerminalSignsInWithoutAsking(t *testing.T) {
 	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "", sso.NoToken }
 	ask = func(string, bool) (bool, bool) { return false, false }
 	var signedIn []string
-	login = func(_ context.Context, session, _, _ string) (string, error) {
+	login = func(_ context.Context, session, _, _ string, _ []string) (string, error) {
 		signedIn = append(signedIn, session)
 		return "token", nil
 	}

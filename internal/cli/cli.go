@@ -193,11 +193,12 @@ func runUse(ctx context.Context, query []string) error {
 
 	// The catalog needs no token, but the AWS CLI and SDKs only refresh one
 	// silently, so log in here rather than leave the next `aws` command to fail.
-	token, err := acquireToken(ctx, session.Name, session.StartURL, session.Region)
+	rerun := switchCommand(len(sessions) > 1, p)
+	token, err := acquireToken(ctx, session.Name, session.StartURL, session.Region, rerun)
 	if err != nil {
 		return err
 	}
-	if p, err = verifyRole(ctx, session, p, token, search, "switching", true); err != nil {
+	if p, err = verifyRole(ctx, session, p, token, search, "switching", true, rerun); err != nil {
 		return err
 	}
 
@@ -225,6 +226,18 @@ func runUse(ctx context.Context, query []string) error {
 
 // acquireToken is sso.AcquireToken, swapped out by tests.
 var acquireToken = sso.AcquireToken
+
+// switchCommand is the switch's arguments that name p outright: its account ID
+// and role name, both whole fields of p alone in its session, after its session's
+// name when withSession, since a session word narrows the list only when there
+// is more than one session.
+func switchCommand(withSession bool, p awsconfig.Profile) []string {
+	words := []string{p.AccountID, p.RoleName}
+	if withSession {
+		words = append([]string{p.SSOSession}, words...)
+	}
+	return words
+}
 
 // resolveRole picks the (session, catalog profile) a command targets. A query
 // word equal to a session name narrows the list to that session, which is

@@ -124,12 +124,31 @@ func TestLoginFlowOpensBrowserOnlyWhenAsked(t *testing.T) {
 				got = append(got, openBrowser)
 				return "token", nil
 			}
-			if _, err := loginFlow(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1"); err != nil {
+			if _, err := loginFlow(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1", nil); err != nil {
 				t.Fatal(err)
 			}
 			if len(got) != 1 || got[0] != c.openBrowser {
 				t.Errorf("loginDeviceCode openBrowser calls = %v, want [%v]", got, c.openBrowser)
 			}
 		})
+	}
+}
+
+func TestDeviceCodeRerun(t *testing.T) {
+	for _, c := range []struct {
+		rerun []string
+		want  string
+	}{
+		{[]string{"acme", "111111111111", "AdministratorAccess"}, "AWS_USE_DEVICE_AUTH=1 aws-use acme 111111111111 AdministratorAccess"},
+		{[]string{"sync", "https://acme.awsapps.com/start"}, "AWS_USE_DEVICE_AUTH=1 aws-use sync https://acme.awsapps.com/start"},
+		{[]string{"sync", "my portal"}, "AWS_USE_DEVICE_AUTH=1 aws-use sync 'my portal'"},
+		{[]string{"sync", "it's"}, `AWS_USE_DEVICE_AUTH=1 aws-use sync 'it'\''s'`},
+		{[]string{"sync", "$HOME"}, "AWS_USE_DEVICE_AUTH=1 aws-use sync '$HOME'"},
+		{[]string{"sync", ""}, "AWS_USE_DEVICE_AUTH=1 aws-use sync ''"},
+		{nil, "AWS_USE_DEVICE_AUTH=1 aws-use"},
+	} {
+		if got := deviceCodeRerun(c.rerun); got != c.want {
+			t.Errorf("deviceCodeRerun(%q) = %s, want %s", c.rerun, got, c.want)
+		}
 	}
 }

@@ -51,7 +51,7 @@ func fakeAWS(t *testing.T, oidc *fakeOIDC, loginErr error) (clock time.Time, log
 	now = func() time.Time { return clock }
 	newTokenCreator = func(aws.Config) tokenCreator { return oidc }
 	n := 0
-	loginFlow = func(context.Context, string, string, string) (string, error) {
+	loginFlow = func(context.Context, string, string, string, []string) (string, error) {
 		n++
 		if loginErr != nil {
 			return "", loginErr
@@ -172,7 +172,7 @@ func TestAcquireToken(t *testing.T) {
 			var tok string
 			var err error
 			_ = stderrOf(t, func() {
-				tok, err = AcquireToken(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1")
+				tok, err = AcquireToken(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1", nil)
 			})
 			if tok != c.wantToken || !errors.Is(err, c.wantErr) || *logins != c.wantLogins {
 				t.Errorf("AcquireToken = %q, %v after %d sign-ins; want %q, %v after %d",
@@ -185,7 +185,7 @@ func TestAcquireToken(t *testing.T) {
 func TestLoginSaysWhy(t *testing.T) {
 	_, logins := fakeAWS(t, &fakeOIDC{}, nil)
 	got := stderrOf(t, func() {
-		if _, err := Login(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1"); err != nil {
+		if _, err := Login(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1", nil); err != nil {
 			t.Error(err)
 		}
 	})
