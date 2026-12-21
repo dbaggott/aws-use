@@ -2,6 +2,10 @@
 
 <!-- releases below -->
 
+## 1.2.2 — 2026-12-21
+
+- A browser sign-in now also prints the command that signs in with a device code instead: for a switch, one naming the role you picked (`AWS_USE_DEVICE_AUTH=1 aws-use acme 123456789012 AdministratorAccess`), and otherwise the command you ran. Use it when the browser opened on a screen you can't see, such as on a remote machine aws-use took for local. A sign-in that times out prints the same command.
+
 ## 1.2.1 — 2026-12-18
 
 - Accepting the upgrade offer, or running `aws-use self-upgrade`, on a Homebrew install no longer has Homebrew ask for confirmation a second time.
