@@ -27,6 +27,21 @@ type SSOSession struct {
 	// DefaultRegion is the block's aws_use_default_region value, or empty when
 	// the key is missing or empty. ProfileRegion is the region it decides.
 	DefaultRegion string
+	// Storage is the block's credential_storage value, the AWS CLI's setting
+	// for where the session's sign-in goes: StorageDaemon, StorageFile or
+	// empty.
+	Storage string
+	// Credential names the credsd credential that holds the session's sign-in,
+	// from the credential_daemon key of its profiles, or is empty when the
+	// sign-in is in files.
+	Credential string
+	// KeptCredsd is whether the user chose to stay with credsd when it was
+	// unavailable (aws_use_kept_credsd = true).
+	KeptCredsd bool
+	// FitsCredsd is whether credsd can hold the session's sign-in: it has a
+	// profile, each of its profiles names an account and role, and its scopes
+	// are the default. Other tools read any other session's token from its file.
+	FitsCredsd bool
 }
 
 // ProfileRegion is the region `aws-use sync` gives a profile of this session
@@ -50,6 +65,9 @@ type Profile struct {
 	// account/role catalog is the managed blocks.
 	Managed     bool
 	AccountName string
+	// Credential is the profile's credential_daemon value: the credsd
+	// credential it gets its role from, or empty.
+	Credential string
 }
 
 const (
@@ -60,6 +78,19 @@ const (
 	// KeyDefaultRegion is the [sso-session] key holding the region new
 	// profiles of the session get.
 	KeyDefaultRegion = "aws_use_default_region"
+
+	keyKeptCredsd = "aws_use_kept_credsd"
+
+	// The AWS CLI's keys for credsd.
+	keyCredential = "credential_daemon"
+	// KeyStorage is the [sso-session] key that says where its sign-in goes.
+	KeyStorage = "credential_storage"
+
+	// Values of KeyStorage.
+	StorageDaemon = "daemon"
+	StorageFile   = "file"
+
+	defaultScope = "sso:account:access"
 )
 
 // Path returns the AWS config file path, honoring AWS_CONFIG_FILE.
@@ -103,15 +134,33 @@ func SSOSessions() ([]SSOSession, error) {
 		return nil, err
 	}
 	var out []SSOSession
+	ps := profiles(f)
 	for _, b := range blocks(f, ssoSessionBlock) {
-		out = append(out, SSOSession{
+		s := SSOSession{
 			Name:          b.name,
 			StartURL:      value(b.sec, "sso_start_url"),
 			Region:        value(b.sec, "sso_region"),
 			Synced:        value(b.sec, keySynced),
 			Declined:      value(b.sec, keyDeclined),
 			DefaultRegion: value(b.sec, KeyDefaultRegion),
-		})
+			Storage:       strings.ToLower(value(b.sec, KeyStorage)),
+			KeptCredsd:    strings.EqualFold(value(b.sec, keyKeptCredsd), "true"),
+		}
+		scopes := value(b.sec, "sso_registration_scopes")
+		fits, any := scopes == "" || scopes == defaultScope, false
+		for _, p := range ps {
+			if p.SSOSession != s.Name {
+				continue
+			}
+			any = true
+			if !p.hasRole() {
+				fits = false
+			} else if s.Credential == "" {
+				s.Credential = p.Credential
+			}
+		}
+		s.FitsCredsd = fits && any
+		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -144,8 +193,11 @@ func profileFrom(name string, sec *ini.Section) Profile {
 		Region:      value(sec, "region"),
 		Managed:     isManaged(sec),
 		AccountName: value(sec, keyAccountName),
+		Credential:  value(sec, keyCredential),
 	}
 }
+
+func (p Profile) hasRole() bool { return p.AccountID != "" && p.RoleName != "" }
 
 func isManaged(sec *ini.Section) bool {
 	return strings.EqualFold(value(sec, keyManaged), "true")

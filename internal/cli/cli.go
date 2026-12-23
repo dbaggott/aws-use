@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dbaggott/aws-use/internal/awsconfig"
+	"github.com/dbaggott/aws-use/internal/credsd"
 	"github.com/dbaggott/aws-use/internal/match"
 	"github.com/dbaggott/aws-use/internal/sso"
 	"github.com/dbaggott/aws-use/internal/usage"
@@ -235,12 +236,33 @@ func runUse(ctx context.Context, query []string) error {
 	// The catalog needs no token, but the AWS CLI and SDKs only refresh one
 	// silently, so log in here rather than leave the next `aws` command to fail.
 	ctx = withRerun(ctx, switchArgs(switchCommand(len(sessions) > 1, p)))
-	token, err := acquireToken(ctx, session.Name, session.StartURL, session.Region, rerunFrom(ctx))
-	if err != nil {
+	session, err = settle(ctx, session)
+	switch {
+	case session.Credential != "" && (errors.Is(err, credsd.ErrUnavailable) || errors.Is(err, credsd.ErrUnsupported)):
+		// As with a role check that fails: say so, and leave the choice to
+		// the user.
+		fmt.Fprintf(os.Stderr, "aws-use: %v, so AWS tools can't use %s; switching anyway\n", err, session.Name)
+	case err != nil:
 		return err
+	default:
+		var token string
+		// credsd renews its own sign-in, and the role check finds one that is over.
+		if session.Credential == "" {
+			token, err = acquireToken(ctx, session.Name, session.StartURL, session.Region, func() (token string, err error) {
+				session, token, err = browserSignIn(ctx, session)
+				return token, err
+			})
+			if err != nil {
+				return err
+			}
+		}
+		if p, err = verifyRole(ctx, session, p, token, search, "switching", true); err != nil {
+			return err
+		}
 	}
-	if p, err = verifyRole(ctx, session, p, token, search, "switching", true); err != nil {
-		return err
+	// The sign-in may have moved into credsd or out of it.
+	if info, ok := awsconfig.ProfileInfo(p.Name); ok {
+		p.Credential = info.Credential
 	}
 
 	layout := newRowLayout(p)
@@ -747,9 +769,12 @@ func accountCell(name, id string) string {
 	return name + " (" + id + ")"
 }
 
-// expiryNote renders the parenthetical token-status suffix for a session.
-func expiryNote(session string) string {
-	switch exp, present := sso.TokenExpiry(session); {
+// expiryNote renders the parenthetical sign-in status of a profile's session.
+func expiryNote(p awsconfig.Profile) string {
+	if p.Credential != "" {
+		return credsdNote(p.Credential)
+	}
+	switch exp, present := sso.TokenExpiry(p.SSOSession); {
 	case !present:
 		return "  (not logged in)"
 	case time.Now().After(exp):
@@ -764,7 +789,7 @@ func expiryNote(session string) string {
 func (l rowLayout) line(active bool, p awsconfig.Profile) string {
 	marker, note := " ", ""
 	if active {
-		marker, note = "*", expiryNote(p.SSOSession)
+		marker, note = "*", expiryNote(p)
 	}
 	return l.format(marker, p.SSOSession, accountCell(p.AccountName, p.AccountID), p.RoleName, note)
 }

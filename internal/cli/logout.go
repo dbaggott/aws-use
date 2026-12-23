@@ -73,6 +73,11 @@ func runLogout(ctx context.Context, args []string) error {
 // logoutSession signs one session out, clearing the CLI's cached credentials
 // for every profile on it, managed or not, and reports what it did on stderr.
 func logoutSession(ctx context.Context, session awsconfig.SSOSession, profiles []awsconfig.Profile) error {
+	if session.Credential != "" {
+		if err := signOutOfCredsd(ctx, session); err != nil {
+			return err
+		}
+	}
 	var roles []sso.Role
 	for _, p := range profiles {
 		if p.SSOSession == session.Name {
@@ -86,6 +91,8 @@ func logoutSession(ctx context.Context, session awsconfig.SSOSession, profiles [
 	switch {
 	case err != nil:
 		return err
+	case session.Credential != "" && res.EndErr == nil:
+		// Already reported; files here are ones another tool left.
 	case res.EndErr != nil:
 		return fmt.Errorf("signed out on this machine, but AWS didn't end the session: %w", res.EndErr)
 	case res.Removed:

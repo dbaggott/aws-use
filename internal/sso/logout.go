@@ -54,19 +54,32 @@ func Logout(ctx context.Context, newClient func(region string) (LogoutClient, er
 		}
 		res.EndErr = endSession(ctx, newClient, sessionName, region, t)
 	}
-	removed, err := remove(cachePath(sessionName))
+	var err error
+	res.Removed, err = forget(sessionName, roles)
+	return res, err
+}
+
+// Forget deletes the session's token cache and the credentials the AWS CLI
+// cached for its roles, without ending the session on AWS.
+func Forget(sessionName string, roles []Role) error {
+	_, err := forget(sessionName, roles)
+	return err
+}
+
+// forget is Forget, and reports whether there was anything to delete.
+func forget(sessionName string, roles []Role) (bool, error) {
+	any, err := remove(cachePath(sessionName))
 	if err != nil {
-		return res, fmt.Errorf("removing token cache: %w", err)
+		return any, fmt.Errorf("removing token cache: %w", err)
 	}
-	res.Removed = removed
 	for _, r := range roles {
 		removed, err := remove(roleCredentialsPath(sessionName, r))
 		if err != nil {
-			return res, fmt.Errorf("removing cached credentials for %s/%s: %w", r.AccountID, r.RoleName, err)
+			return any, fmt.Errorf("removing cached credentials for %s/%s: %w", r.AccountID, r.RoleName, err)
 		}
-		res.Removed = res.Removed || removed
+		any = any || removed
 	}
-	return res, nil
+	return any, nil
 }
 
 // unexpired is whether AWS would still accept t. Unlike ValidToken it keeps no

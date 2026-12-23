@@ -21,7 +21,10 @@ func switchRerun(t *testing.T, choose string) []string {
 	interactive = func() bool { return true }
 	stubPicker(t, choose)
 	var rerun []string
-	acquireToken = func(_ context.Context, _, _, _ string, r []string) (string, error) {
+	acquireToken = func(_ context.Context, _, _, _ string, signIn func() (string, error)) (string, error) {
+		return signIn()
+	}
+	login = func(_ context.Context, _, _, _ string, r []string) (string, error) {
 		rerun = r
 		return "token", nil
 	}

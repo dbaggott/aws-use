@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
+	"github.com/dbaggott/aws-use/internal/credsd"
 	"github.com/dbaggott/aws-use/internal/region"
 	"github.com/dbaggott/aws-use/internal/sso"
 	"github.com/mattn/go-isatty"
@@ -147,19 +148,23 @@ func addPortal(ctx context.Context, s awsconfig.SSOSession) error {
 
 // syncOrAdd is syncSessions, or addPortal when adding.
 func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool) error {
+	sessions = slices.Clone(sessions) // each is updated by its sign-in
 	failed := make([]error, len(sessions))
 	tokens := make([]string, len(sessions))
 	how := make([]string, len(sessions))
 	declined := make([]bool, len(sessions))
 	recorded := make([]bool, len(sessions))
-	misconfigured := make([]bool, len(sessions))
+	portalFine := make([]bool, len(sessions))
 	var remove, keptDeclined []string
 	for i, s := range sessions {
 		if failed[i] = checkDefaultRegion(s); failed[i] != nil {
-			misconfigured[i] = true
+			portalFine[i] = true
 			continue
 		}
-		tokens[i], how[i], failed[i] = signIn(ctx, s)
+		sessions[i], tokens[i], how[i], failed[i] = signIn(ctx, s)
+		s = sessions[i]
+		// credsd being out of reach says nothing about the portal.
+		portalFine[i] = errors.Is(failed[i], credsd.ErrUnavailable) || errors.Is(failed[i], credsd.ErrUnsupported)
 		if errors.Is(failed[i], errDeclined) {
 			declined[i] = true
 			switch {
@@ -173,7 +178,7 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 		}
 	}
 
-	found := discoverAll(ctx, sessions, tokens, failed)
+	found, refused := discoverAll(ctx, sessions, tokens, failed)
 
 	var want []awsconfig.SessionRoles
 	for i, s := range sessions {
@@ -230,13 +235,16 @@ func syncOrAdd(ctx context.Context, sessions []awsconfig.SSOSession, adding bool
 				fmt.Fprintf(os.Stderr, "%s: %s\n", s.Name, how[i])
 			}
 			fmt.Fprintf(os.Stderr, "%s: sync failed: %v\n", s.Name, failed[i])
-			if !adding && !misconfigured[i] {
+			if !adding && !portalFine[i] {
 				fmt.Fprintf(os.Stderr, "  (if this portal is gone, delete its [sso-session %s] block from %s; the next sync removes its profiles)\n", s.Name, awsconfig.Path())
 			}
 			bad = append(bad, s.Name)
 		default:
 			fmt.Fprintf(os.Stderr, "%s: %s\n", s.Name, how[i])
 			fmt.Fprint(os.Stderr, diffReport(diffs[s.Name]))
+			if len(refused[i]) > 0 {
+				allowNewRoles(ctx, s, found[i], refused[i])
+			}
 		}
 	}
 	for _, d := range others {
@@ -278,21 +286,43 @@ var (
 // one, or else a browser sign-in, after asking first when there is a terminal
 // to ask on. A declined sign-in returns errDeclined, so a dead portal doesn't
 // hold up the rest of the sync.
-func signIn(ctx context.Context, s awsconfig.SSOSession) (token, how string, err error) {
+//
+// It returns the session as the config now has it, since a sign-in can move
+// into credsd or out of it. The token is empty for one in credsd.
+func signIn(ctx context.Context, s awsconfig.SSOSession) (_ awsconfig.SSOSession, token, how string, err error) {
+	if s, err = settle(ctx, s); err != nil {
+		return s, "", "", err
+	}
+	if s.Credential != "" {
+		live, err := credsdReaches(ctx, s)
+		if err != nil {
+			return s, "", "", err
+		}
+		if live {
+			return s, "", "signed in (credsd)", nil
+		}
+		return confirmSignIn(ctx, s)
+	}
 	switch tok, src := silentToken(ctx, s.Name, s.StartURL, s.Region); src {
 	case sso.Cached, sso.Unrenewable:
-		return tok, "signed in (cached token)", nil
+		return s, tok, "signed in (cached token)", nil
 	case sso.Refreshed:
-		return tok, "signed in (token refreshed)", nil
+		return s, tok, "signed in (token refreshed)", nil
 	}
+	return confirmSignIn(ctx, s)
+}
+
+// confirmSignIn is signIn for a session that needs the browser: it asks first
+// when there is a terminal to ask on.
+func confirmSignIn(ctx context.Context, s awsconfig.SSOSession) (_ awsconfig.SSOSession, token, how string, err error) {
 	if yes, asked := ask(fmt.Sprintf("%s: sign-in needed (%s). Sign in now? [Y/n] ", s.Name, s.StartURL), true); asked && !yes {
-		return "", "", errDeclined
+		return s, "", "", errDeclined
 	}
-	tok, err := login(ctx, s.Name, s.StartURL, s.Region, rerunFrom(ctx))
+	s, token, err = browserSignIn(ctx, s)
 	if err != nil {
-		return "", "", err
+		return s, "", "", err
 	}
-	return tok, "signed in via browser", nil
+	return s, token, "signed in via browser", nil
 }
 
 // confirmRemoval asks whether to remove a declined session's portal: its
@@ -352,9 +382,11 @@ func askYesNo(in io.Reader, out io.Writer, question string, yesByDefault bool) b
 }
 
 // discoverAll discovers the account/roles of every session not already failed,
-// all at once, recording each session's failure in failed.
-func discoverAll(ctx context.Context, sessions []awsconfig.SSOSession, tokens []string, failed []error) [][]sso.AccountRole {
-	found := make([][]sso.AccountRole, len(sessions))
+// all at once, recording each session's failure in failed. refused is the roles
+// of each that credsd won't serve yet.
+func discoverAll(ctx context.Context, sessions []awsconfig.SSOSession, tokens []string, failed []error) (found [][]sso.AccountRole, refused [][]credsd.Role) {
+	found = make([][]sso.AccountRole, len(sessions))
+	refused = make([][]credsd.Role, len(sessions))
 	var names []string
 	for i, s := range sessions {
 		if failed[i] == nil {
@@ -362,7 +394,7 @@ func discoverAll(ctx context.Context, sessions []awsconfig.SSOSession, tokens []
 		}
 	}
 	if len(names) == 0 {
-		return found
+		return found, refused
 	}
 	// Each session's failure is recorded in failed, so spin's own error is nil.
 	_ = spin("discovering accounts in "+strings.Join(names, ", "), func() error {
@@ -374,18 +406,19 @@ func discoverAll(ctx context.Context, sessions []awsconfig.SSOSession, tokens []
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				client, err := newSSOClient(s.Region)
+				listing, err := listingFor(ctx, s)
 				if err != nil {
 					failed[i] = err
 					return
 				}
-				found[i], failed[i] = sso.Discover(ctx, client, s.Name, tokens[i])
+				found[i], failed[i] = sso.Discover(ctx, listing, s.Name, tokens[i])
+				refused[i] = unserved(listing)
 			}()
 		}
 		wg.Wait()
 		return nil
 	})
-	return found
+	return found, refused
 }
 
 // skipWarning explains a role a sync left out because its profile name was
