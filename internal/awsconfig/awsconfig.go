@@ -34,8 +34,11 @@ type SSOSession struct {
 	Storage string
 	// Credential names the credsd credential that holds the session's sign-in,
 	// from the credential_daemon key of its profiles, or is empty when the
-	// sign-in is in files. A session left with no profile keeps its default.
+	// sign-in is in files.
 	Credential string
+	// CredentialInferred is whether Credential is only the default name, on a
+	// session left with no profile to name one. credsd may not have it.
+	CredentialInferred bool
 	// PartlyInCredsd is whether some of the session's profiles name a
 	// Credential and others that could don't.
 	PartlyInCredsd bool
@@ -181,7 +184,7 @@ func SSOSessions() ([]SSOSession, error) {
 		s.FitsCredsd = fits && any
 		if fits && !any && s.Storage == StorageDaemon && s.Synced != "" {
 			// A sync removed the last profile, and credsd still holds the sign-in.
-			s.Credential = credsd.CredentialName(s.Name)
+			s.Credential, s.CredentialInferred = credsd.CredentialName(s.Name), true
 		}
 		out = append(out, s)
 	}

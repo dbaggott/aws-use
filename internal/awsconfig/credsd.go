@@ -14,12 +14,19 @@ func UseCredsd(session, credential string) error {
 		sec.Key(KeyStorage).SetValue(StorageDaemon)
 		sec.DeleteKey(keyKeptCredsd)
 		for _, b := range blocks(f, profileBlock) {
-			p := profileFrom(b.name, b.sec)
-			if p.SSOSession == session && p.FitsCredsd() && p.Credential == "" {
-				b.sec.Key(keyCredential).SetValue(credential)
+			if value(b.sec, "sso_session") == session {
+				joinCredsd(b.sec, credential)
 			}
 		}
 	})
+}
+
+// joinCredsd has a profile block get its role from credential, unless it can't
+// or names a credential already. An empty credential does nothing.
+func joinCredsd(sec *ini.Section, credential string) {
+	if p := profileFrom("", sec); credential != "" && p.FitsCredsd() && p.Credential == "" {
+		sec.Key(keyCredential).SetValue(credential)
+	}
 }
 
 // LeaveCredsd records that the session's sign-in is in files, and is to stay
@@ -33,6 +40,15 @@ func LeaveCredsd(session string) error {
 				b.sec.DeleteKey(keyCredential)
 			}
 		}
+	})
+}
+
+// ForgetCredsd drops the record that the session's sign-in is in credsd, for one
+// with no profiles. It may move there again.
+func ForgetCredsd(session string) error {
+	return editSession(session, func(_ *ini.File, sec *ini.Section) {
+		sec.DeleteKey(KeyStorage)
+		sec.DeleteKey(keyKeptCredsd)
 	})
 }
 

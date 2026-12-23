@@ -212,6 +212,47 @@ func TestMoveSkipsProfilesWithAnotherSource(t *testing.T) {
 	}
 }
 
+// Without profiles credsd can't be given a new credential, so files must do.
+func TestSyncFindsRolesAgainAfterCredsdLostThePortal(t *testing.T) {
+	d, _ := movedPortals(t)
+	assigned := d.Assigned
+	d.Assigned = map[string][]string{}
+	if stderr, err := syncAll(t, "acme"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	d.Assigned = assigned
+	delete(d.Credentials, "sso.acme")
+	answers(t, map[string]bool{"acme: sign-in needed": true})
+	logins := countLogins(t)
+	if stderr, err := syncAll(t, "acme"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if roles, _ := catalog("acme"); *logins != 1 || len(roles) == 0 {
+		t.Errorf("%d file sign-ins, catalog %+v", *logins, roles)
+	}
+	if s := session(t, "acme"); s.Credential != "" || s.Storage != "" {
+		t.Errorf("still recorded in credsd: %+v", s)
+	}
+}
+
+func TestSyncSkipsProfilesWithAnotherSource(t *testing.T) {
+	credsdPortals(t)
+	editConfig(t, "[profile "+admin1+"]", "[profile "+admin1+"]\nrole_arn = arn:aws:iam::1:role/x")
+	switchAdmin(t)
+	if stderr, err := syncAll(t, "acme"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	roles, _ := catalog("acme")
+	if len(roles) != 2 {
+		t.Errorf("catalog: %+v", roles)
+	}
+	for _, p := range roles {
+		if inCredsd := p.Credential != ""; inCredsd != (p.RoleName == "ReadOnly") {
+			t.Errorf("after the sync: %+v", p)
+		}
+	}
+}
+
 // credsd still holds the sign-in of a portal whose last role was taken away.
 func TestPortalWithoutProfilesSignsOutOfCredsd(t *testing.T) {
 	d, _ := movedPortals(t)

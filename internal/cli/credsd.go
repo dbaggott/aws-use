@@ -30,7 +30,8 @@ var openBrowser = browser.Open
 // goes back to files when its [sso-session] block says so, or when credsd is
 // unavailable and the user, asked once, says to stop using it. While credsd is
 // unavailable and still in use, the error is a credsd.ErrUnavailable. The
-// session's other profiles, such as one written by hand since, join it there.
+// session's other profiles, such as one written by hand since, join it there. A
+// session with no profiles is in credsd only if credsd has its credential.
 func settle(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSession, error) {
 	if s.Credential == "" {
 		return s, nil
@@ -54,6 +55,13 @@ func settle(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSession, 
 		return s, err
 	case err != nil:
 		return s, err
+	case s.CredentialInferred:
+		row, err := client.Find(ctx, s.Credential)
+		if err != nil || row != nil {
+			return s, err
+		}
+		s.Credential, s.CredentialInferred, s.Storage, s.KeptCredsd = "", false, "", false
+		return s, awsconfig.ForgetCredsd(s.Name)
 	case s.KeptCredsd || s.PartlyInCredsd:
 		s.KeptCredsd, s.PartlyInCredsd = false, false
 		return s, awsconfig.UseCredsd(s.Name, s.Credential)

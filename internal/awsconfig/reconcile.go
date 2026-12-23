@@ -371,9 +371,6 @@ func writeProfile(f *ini.File, p Profile) {
 	if value(sec, "sso_session") != p.SSOSession {
 		sec.DeleteKey(keyCredential)
 	}
-	if p.Credential != "" && value(sec, keyCredential) == "" {
-		sec.Key(keyCredential).SetValue(p.Credential)
-	}
 	for _, kv := range [][2]string{
 		{"sso_session", p.SSOSession},
 		{"sso_account_id", p.AccountID},
@@ -390,4 +387,5 @@ func writeProfile(f *ini.File, p Profile) {
 			sec.Key(kv[0]).SetValue(kv[1])
 		}
 	}
+	joinCredsd(sec, p.Credential)
 }
