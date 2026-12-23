@@ -110,7 +110,6 @@ func TestSignInStaysInFiles(t *testing.T) {
 			editConfig(t, "[sso-session acme]", "[sso-session acme]\nsso_registration_scopes = sso:account:access,x")
 		},
 		"credsd won't serve a role":    func(_ *testing.T, d *credsdtest.Daemon) { d.GetError = "PROVIDER_UNAVAILABLE" },
-		"credsd refuses the sign-in":   func(_ *testing.T, d *credsdtest.Daemon) { d.SignInError = credsd.CodeProviderRefused },
 		"it holds other roles already": func(_ *testing.T, d *credsdtest.Daemon) { d.Credentials["sso.acme"] = &credsdtest.Credential{} },
 	}
 	for name, set := range cases {
@@ -129,6 +128,21 @@ func TestSignInStaysInFiles(t *testing.T) {
 	}
 }
 
+// credsd would serve only the roles written by hand, before the first sync has
+// found the rest.
+func TestFirstSyncStaysInFiles(t *testing.T) {
+	d, _ := credsdPortals(t)
+	editConfig(t, "aws_use_synced", "was_synced")
+	answers(t, map[string]bool{"acme: sign-in needed": true})
+	logins := countLogins(t)
+	if stderr, err := syncAll(t, "acme"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if *logins != 1 || len(d.Credentials) != 0 {
+		t.Errorf("%d file sign-ins, credsd holds %v", *logins, d.Credentials)
+	}
+}
+
 func editConfig(t *testing.T, old, new string) {
 	t.Helper()
 	body := readConfig(t)
@@ -140,16 +154,73 @@ func editConfig(t *testing.T, old, new string) {
 	}
 }
 
-// A sign-in the user walked away from fails, as in files, rather than start a
-// second one.
-func TestAbandonedSignInIsNotRepeated(t *testing.T) {
-	d, _ := credsdPortals(t)
-	d.SignInError = credsd.CodeAuthTimeout
-	if _, _, err := capture(t, use("acme", "prod", "admin")); !credsd.HasCode(err, credsd.CodeAuthTimeout) {
-		t.Errorf("switch: %v", err)
+// A sign-in that fails once the user was asked for it fails the switch, as in
+// files, rather than start a second one there.
+func TestFailedSignInIsNotRepeated(t *testing.T) {
+	for _, code := range []string{credsd.CodeAuthTimeout, credsd.CodeProviderRefused} {
+		for name, portals := range map[string]func(*testing.T) (*credsdtest.Daemon, *[]string){"moving in": credsdPortals, "in credsd": movedPortals} {
+			t.Run(name+" "+code, func(t *testing.T) {
+				d, opened := portals(t)
+				if c := d.Credentials["sso.acme"]; c != nil {
+					c.SignedIn = false
+				}
+				before := mustProfile(t, admin1)
+				d.SignInError = code
+				logins := countLogins(t)
+				out, _, err := capture(t, use("acme", "prod", "admin"))
+				if !credsd.HasCode(err, code) || out != "" {
+					t.Errorf("switch: %q, %v", out, err)
+				}
+				if *logins != 0 || len(*opened) != 1 || mustProfile(t, admin1) != before {
+					t.Errorf("%d file sign-ins, opened %q, profile %+v", *logins, *opened, mustProfile(t, admin1))
+				}
+			})
+		}
 	}
-	if mustProfile(t, admin1).Credential != "" {
-		t.Error("the profile moved")
+}
+
+// A credential the AWS CLI made is joined as it is.
+func TestMoveKeepsAnExistingCredential(t *testing.T) {
+	d, opened := credsdPortals(t)
+	other := credsd.Role{AccountID: "999999999999", RoleName: "Other"}
+	serves := []credsd.Role{other, {AccountID: "111111111111", RoleName: "Admin"}}
+	d.Credentials["sso.acme"] = &credsdtest.Credential{SignedIn: true, Serves: serves}
+	switchAdmin(t)
+	if len(*opened) != 0 || mustProfile(t, admin1).Credential != "sso.acme" || !slices.Equal(d.Credentials["sso.acme"].Serves, serves) {
+		t.Errorf("opened %q, serves %v", *opened, d.Credentials["sso.acme"].Serves)
+	}
+}
+
+func TestSwitchJoinsTheOtherProfiles(t *testing.T) {
+	movedPortals(t)
+	editConfig(t, "credential_daemon = sso.acme\n", "")
+	if s := session(t, "acme"); !s.PartlyInCredsd {
+		t.Fatalf("not partly in credsd: %+v", s)
+	}
+	switchAdmin(t)
+	if s := session(t, "acme"); s.PartlyInCredsd {
+		t.Error("a profile still reads the token file")
+	}
+}
+
+func TestMoveSkipsProfilesWithAnotherSource(t *testing.T) {
+	credsdPortals(t)
+	editConfig(t, "[sso-session acme]", "[profile chained]\nrole_arn = arn:aws:iam::1:role/x\nsso_session = acme\nsso_account_id = 111111111111\nsso_role_name = Admin\n\n[sso-session acme]")
+	switchAdmin(t)
+	if mustProfile(t, admin1).Credential == "" || mustProfile(t, "chained").Credential != "" {
+		t.Errorf("chained: %+v", mustProfile(t, "chained"))
+	}
+}
+
+// credsd still holds the sign-in of a portal whose last role was taken away.
+func TestPortalWithoutProfilesSignsOutOfCredsd(t *testing.T) {
+	d, _ := movedPortals(t)
+	d.Assigned = map[string][]string{}
+	if stderr, err := syncAll(t, "acme"); err != nil {
+		t.Fatalf("sync: %v\n%s", err, stderr)
+	}
+	if _, _, err := capture(t, func() error { return runLogout(context.Background(), []string{"acme"}) }); err != nil || d.Credentials["sso.acme"].SignedIn {
+		t.Errorf("logout: %v, credsd %+v", err, d.Credentials["sso.acme"])
 	}
 }
 
@@ -202,7 +273,7 @@ func TestCredsdGone(t *testing.T) {
 		d.Stop()
 		answers(t, map[string]bool{question: true})
 		logins := countLogins(t)
-		mustContain(t, switchAdmin(t), "no longer using credsd")
+		mustContain(t, switchAdmin(t), "no longer using credsd", "creds logout --credential sso.acme")
 		if s := session(t, "acme"); *logins != 1 || s.Storage != awsconfig.StorageFile || mustProfile(t, admin1).Credential != "" {
 			t.Errorf("%d sign-ins, %+v", *logins, s)
 		}
@@ -299,8 +370,14 @@ func TestLogoutFromCredsd(t *testing.T) {
 		t.Errorf("AWS kept the session: %v", err)
 	}
 	d.Stop()
+	token, creds := seedCache(t, "acme", "us-east-1", "111111111111", "Admin")
 	if _, err := logout(); !errors.Is(err, credsd.ErrUnavailable) {
 		t.Errorf("credsd gone: %v", err)
+	}
+	for _, p := range []string{token, creds} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was left behind", p)
+		}
 	}
 }
 

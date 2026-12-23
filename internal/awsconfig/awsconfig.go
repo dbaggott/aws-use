@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/dbaggott/aws-use/internal/credsd"
 	"gopkg.in/ini.v1"
 )
 
@@ -33,14 +34,17 @@ type SSOSession struct {
 	Storage string
 	// Credential names the credsd credential that holds the session's sign-in,
 	// from the credential_daemon key of its profiles, or is empty when the
-	// sign-in is in files.
+	// sign-in is in files. A session left with no profile keeps its default.
 	Credential string
+	// PartlyInCredsd is whether some of the session's profiles name a
+	// Credential and others that could don't.
+	PartlyInCredsd bool
 	// KeptCredsd is whether the user chose to stay with credsd when it was
 	// unavailable (aws_use_kept_credsd = true).
 	KeptCredsd bool
 	// FitsCredsd is whether credsd can hold the session's sign-in: it has a
-	// profile, each of its profiles names an account and role, and its scopes
-	// are the default. Other tools read any other session's token from its file.
+	// profile that can get its role there, none that reads the token itself for
+	// want of an account and role, and only the default scope.
 	FitsCredsd bool
 }
 
@@ -68,6 +72,14 @@ type Profile struct {
 	// Credential is the profile's credential_daemon value: the credsd
 	// credential it gets its role from, or empty.
 	Credential string
+	// otherSource is whether the profile gets its credentials some other way,
+	// despite its SSO keys. The AWS CLI refuses credential_daemon beside it.
+	otherSource bool
+}
+
+// FitsCredsd is whether the profile can get its role from credsd.
+func (p Profile) FitsCredsd() bool {
+	return p.SSOSession != "" && p.AccountID != "" && p.RoleName != "" && !p.otherSource
 }
 
 const (
@@ -148,18 +160,29 @@ func SSOSessions() ([]SSOSession, error) {
 		}
 		scopes := value(b.sec, "sso_registration_scopes")
 		fits, any := scopes == "" || scopes == defaultScope, false
+		bare := false
 		for _, p := range ps {
 			if p.SSOSession != s.Name {
 				continue
 			}
-			any = true
-			if !p.hasRole() {
+			switch {
+			case p.otherSource:
+			case !p.FitsCredsd():
 				fits = false
-			} else if s.Credential == "" {
-				s.Credential = p.Credential
+			default:
+				any = true
+				bare = bare || p.Credential == ""
+				if s.Credential == "" {
+					s.Credential = p.Credential
+				}
 			}
 		}
+		s.PartlyInCredsd = s.Credential != "" && bare
 		s.FitsCredsd = fits && any
+		if fits && !any && s.Storage == StorageDaemon && s.Synced != "" {
+			// A sync removed the last profile, and credsd still holds the sign-in.
+			s.Credential = credsd.CredentialName(s.Name)
+		}
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -194,10 +217,9 @@ func profileFrom(name string, sec *ini.Section) Profile {
 		Managed:     isManaged(sec),
 		AccountName: value(sec, keyAccountName),
 		Credential:  value(sec, keyCredential),
+		otherSource: sec.HasKey("role_arn") || sec.HasKey("web_identity_token_file"),
 	}
 }
-
-func (p Profile) hasRole() bool { return p.AccountID != "" && p.RoleName != "" }
 
 func isManaged(sec *ini.Section) bool {
 	return strings.EqualFold(value(sec, keyManaged), "true")

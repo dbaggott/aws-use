@@ -15,7 +15,7 @@ func UseCredsd(session, credential string) error {
 		sec.DeleteKey(keyKeptCredsd)
 		for _, b := range blocks(f, profileBlock) {
 			p := profileFrom(b.name, b.sec)
-			if p.SSOSession == session && p.hasRole() && p.Credential == "" {
+			if p.SSOSession == session && p.FitsCredsd() && p.Credential == "" {
 				b.sec.Key(keyCredential).SetValue(credential)
 			}
 		}

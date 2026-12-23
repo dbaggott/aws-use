@@ -29,6 +29,8 @@ type Daemon struct {
 	Approved bool
 	// SignInError, when set, is the code a sign-in fails with after its prompt.
 	SignInError string
+	// ListErrors is how many listings fail as AWS throttling does.
+	ListErrors int
 	// GetError, when set, is the code credential/get fails with.
 	GetError string
 	// LogoutProvider is the provider a sign-out reports.
@@ -165,8 +167,15 @@ func (d *Daemon) do(method string, p params, progress func(map[string]any)) (res
 		}
 		return map[string]any{"signed_out": true, "provider": d.LogoutProvider}, ""
 	}
+	if method == "credential/get" && !slices.Contains(c.Serves, credsd.Role{AccountID: p.AccountID, RoleName: p.RoleName}) {
+		return nil, credsd.CodeRoleNotAllowed
+	}
 	if !c.SignedIn {
 		return nil, credsd.CodeReauthRequired
+	}
+	if method != "credential/get" && d.ListErrors > 0 {
+		d.ListErrors--
+		return nil, credsd.CodeUnavailable
 	}
 	switch method {
 	case "credential/accounts":

@@ -3,6 +3,8 @@ package credsd_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,6 +25,31 @@ func TestConnect(t *testing.T) {
 	d.Stop()
 	if _, err := credsd.Connect(ctx); !errors.Is(err, credsd.ErrUnavailable) {
 		t.Errorf("stopped: %v", err)
+	}
+}
+
+func TestConnectRefusesASocketOthersCanReplace(t *testing.T) {
+	credsdtest.Start(t)
+	dir := filepath.Dir(credsd.SocketPath())
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := credsd.Connect(context.Background()); !errors.Is(err, credsd.ErrUnavailable) || !strings.Contains(err.Error(), "other users can write to") {
+		t.Errorf("connect: %v", err)
+	}
+}
+
+func TestListingRidesOutThrottling(t *testing.T) {
+	d := credsdtest.Start(t)
+	d.Assigned["111111111111"] = []string{"Admin"}
+	d.Credentials["sso.acme"] = &credsdtest.Credential{SignedIn: true}
+	d.ListErrors = 1
+	c, err := credsd.Connect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := c.Listing("sso.acme").ListAccounts(context.Background(), nil); err != nil || len(out.AccountList) != 1 {
+		t.Errorf("accounts: %+v, %v", out, err)
 	}
 }
 

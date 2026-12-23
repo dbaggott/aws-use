@@ -3,6 +3,7 @@ package credsd
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
@@ -33,6 +34,29 @@ func (l *Listing) Unserved() []Role {
 	return append([]Role(nil), l.unserved...)
 }
 
+// A listing is tried listAttempts times, enough to ride out AWS throttling the
+// burst of a large organization's discovery. The wait starts at retryDelay and
+// doubles.
+const (
+	listAttempts = 6
+	retryDelay   = 500 * time.Millisecond
+)
+
+// list calls a listing method, again while AWS is throttling or out of reach.
+func (l *Listing) list(ctx context.Context, method string, params map[string]any, result any) error {
+	for try := 1; ; try++ {
+		err := l.client.call(ctx, method, params, result, nil)
+		if !HasCode(err, CodeUnavailable) || try == listAttempts {
+			return err
+		}
+		select {
+		case <-time.After(retryDelay << (try - 1)):
+		case <-ctx.Done():
+			return err
+		}
+	}
+}
+
 // ListAccounts lists every account in one page.
 func (l *Listing) ListAccounts(ctx context.Context, _ *sso.ListAccountsInput, _ ...func(*sso.Options)) (*sso.ListAccountsOutput, error) {
 	var res struct {
@@ -41,7 +65,7 @@ func (l *Listing) ListAccounts(ctx context.Context, _ *sso.ListAccountsInput, _ 
 			Name string `json:"name"`
 		} `json:"accounts"`
 	}
-	err := l.client.call(ctx, "credential/accounts", map[string]any{"credential": l.credential}, &res, nil)
+	err := l.list(ctx, "credential/accounts", map[string]any{"credential": l.credential}, &res)
 	if err != nil {
 		return nil, signedOut(err)
 	}
@@ -61,7 +85,7 @@ func (l *Listing) ListAccountRoles(ctx context.Context, in *sso.ListAccountRoles
 		} `json:"roles"`
 	}
 	account := aws.ToString(in.AccountId)
-	err := l.client.call(ctx, "credential/roles", map[string]any{"credential": l.credential, "account_id": account}, &res, nil)
+	err := l.list(ctx, "credential/roles", map[string]any{"credential": l.credential, "account_id": account}, &res)
 	if HasCode(err, CodeProviderRefused) {
 		// The daemon's answer for an account the user has no role in.
 		return nil, &ssotypes.ResourceNotFoundException{Message: aws.String(err.Error())}

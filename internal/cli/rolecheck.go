@@ -36,7 +36,11 @@ func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile
 		if s.Credential == "" {
 			fmt.Fprintf(os.Stderr, "%s: AWS rejected the SSO token\n", s.Name)
 		}
-		if s, token, err = browserSignIn(ctx, s); err == nil {
+		inCredsd := s.Credential != ""
+		if s, token, err = browserSignIn(ctx, s); err != nil && inCredsd {
+			// Unlike a token AWS rejected, there was no sign-in to go on with.
+			return p, err
+		} else if err == nil {
 			status, err = checkRole(ctx, s, block, token)
 		} else {
 			status = sso.CheckFailed

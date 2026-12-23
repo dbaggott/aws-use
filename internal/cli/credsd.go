@@ -29,7 +29,8 @@ var openBrowser = browser.Open
 // it as the config now has it. A session in files is left alone. One in credsd
 // goes back to files when its [sso-session] block says so, or when credsd is
 // unavailable and the user, asked once, says to stop using it. While credsd is
-// unavailable and still in use, the error is a credsd.ErrUnavailable.
+// unavailable and still in use, the error is a credsd.ErrUnavailable. The
+// session's other profiles, such as one written by hand since, join it there.
 func settle(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSession, error) {
 	if s.Credential == "" {
 		return s, nil
@@ -53,9 +54,9 @@ func settle(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSession, 
 		return s, err
 	case err != nil:
 		return s, err
-	case s.KeptCredsd:
-		s.KeptCredsd = false
-		return s, awsconfig.KeepCredsd(s.Name, false)
+	case s.KeptCredsd || s.PartlyInCredsd:
+		s.KeptCredsd, s.PartlyInCredsd = false, false
+		return s, awsconfig.UseCredsd(s.Name, s.Credential)
 	}
 	return s, nil
 }
@@ -63,7 +64,9 @@ func settle(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSession, 
 // leaveCredsd moves a session's sign-in back to files, signing it out of credsd
 // when client can reach it.
 func leaveCredsd(ctx context.Context, client *credsd.Client, s awsconfig.SSOSession) (awsconfig.SSOSession, error) {
-	if client != nil {
+	if client == nil {
+		fmt.Fprintf(os.Stderr, "%s: credsd could not be reached to sign out; if you use it again, run: creds logout --credential %s\n", s.Name, s.Credential)
+	} else {
 		signOutCtx, cancel := context.WithTimeout(ctx, credsdSignOutTimeout)
 		defer cancel()
 		if _, err := client.SignOut(signOutCtx, s.Credential); err != nil && !credsd.HasCode(err, credsd.CodeNotFound) {
@@ -112,40 +115,94 @@ func browserSignIn(ctx context.Context, s awsconfig.SSOSession) (awsconfig.SSOSe
 		_, err = signInToCredsd(ctx, client, s, s.Credential, nil)
 		return s, "", err
 	}
-	if s.FitsCredsd && s.Storage != awsconfig.StorageFile && !strings.EqualFold(os.Getenv("AWS_CREDENTIAL_STORAGE"), awsconfig.StorageFile) {
-		if client, err := credsd.Connect(ctx); err == nil {
-			moved, err := moveToCredsd(ctx, client, s)
-			if err == nil {
-				return moved, "", nil
-			}
-			if ctx.Err() != nil || credsd.HasCode(err, credsd.CodeAuthTimeout) || credsd.HasCode(err, credsd.CodeAuthCancelled) {
-				return s, "", err
-			}
-			fmt.Fprintf(os.Stderr, "%s: could not move the sign-in to credsd, so it stays in files: %v\n", s.Name, err)
+	if !mayMove(s) {
+		token, err := login(ctx, s.Name, s.StartURL, s.Region, rerunFrom(ctx))
+		return s, token, err
+	}
+	if client, err := credsd.Connect(ctx); err == nil {
+		moved, final, err := moveToCredsd(ctx, client, s)
+		if err == nil || final {
+			return moved, "", err
 		}
+		fmt.Fprintf(os.Stderr, "%s: could not move the sign-in to credsd, so it stays in files: %v\n", s.Name, err)
 	}
 	token, err := login(ctx, s.Name, s.StartURL, s.Region, rerunFrom(ctx))
-	return s, token, err
+	if err != nil {
+		return s, "", err
+	}
+	// Another aws-use may have moved the session while this one waited on the
+	// browser. Its token must not stay behind in a file then.
+	if fresh, ok := currentSession(s.Name); ok && fresh.Credential != "" {
+		return fresh, "", sso.Forget(s.Name, nil)
+	}
+	return s, token, nil
+}
+
+// mayMove is whether a session in files may move into credsd. One never synced
+// may not, since credsd would then serve only the few roles written by hand and
+// ask for approval of every other.
+func mayMove(s awsconfig.SSOSession) bool {
+	return s.FitsCredsd && s.Synced != "" && s.Storage != awsconfig.StorageFile &&
+		!strings.EqualFold(os.Getenv("AWS_CREDENTIAL_STORAGE"), awsconfig.StorageFile)
+}
+
+// currentSession reads a session from the config again.
+func currentSession(name string) (awsconfig.SSOSession, bool) {
+	sessions, err := awsconfig.SSOSessions()
+	if err != nil {
+		return awsconfig.SSOSession{}, false
+	}
+	i := slices.IndexFunc(sessions, func(s awsconfig.SSOSession) bool { return s.Name == name })
+	if i < 0 {
+		return awsconfig.SSOSession{}, false
+	}
+	return sessions[i], true
 }
 
 // moveToCredsd signs a session in through credsd instead of files. The config
-// changes, and the session's files go, only once credsd has served a role.
-func moveToCredsd(ctx context.Context, client *credsd.Client, s awsconfig.SSOSession) (awsconfig.SSOSession, error) {
+// changes, and the session's files go, only once credsd has served a role. A
+// credential credsd has already, such as one the AWS CLI made, keeps the roles
+// it serves, and needs no sign-in if it is signed in. A failed move leaves
+// credsd as it was. final is whether it failed in a sign-in the user was asked
+// for, which files should not follow with another.
+func moveToCredsd(ctx context.Context, client *credsd.Client, s awsconfig.SSOSession) (_ awsconfig.SSOSession, final bool, err error) {
 	roles, err := profileRoles(s.Name)
 	if err != nil {
-		return s, err
+		return s, false, err
 	}
 	name := credsd.CredentialName(s.Name)
-	if _, err := signInToCredsd(ctx, client, s, name, roles); err != nil {
-		return s, err
+	row, err := client.Find(ctx, name)
+	if err != nil {
+		return s, false, err
 	}
-	if err := servesOne(ctx, client, name, roles); err != nil {
-		_, _ = client.SignOut(ctx, name)
-		return s, err
+	signIn := true
+	if row != nil {
+		err := servesOne(ctx, client, name, roles)
+		if credsd.HasCode(err, credsd.CodeRoleNotAllowed) {
+			// Signing in would not change that.
+			return s, false, err
+		}
+		signIn = err != nil
 	}
-	if err := awsconfig.UseCredsd(s.Name, name); err != nil {
-		_, _ = client.SignOut(ctx, name)
-		return s, err
+	if signIn {
+		asked, err := signInToCredsd(ctx, client, s, name, nil)
+		if err != nil {
+			if asked {
+				err = fmt.Errorf("%w (to sign in with files instead, set %s = %s under [sso-session %s] in %s)",
+					err, awsconfig.KeyStorage, awsconfig.StorageFile, s.Name, awsconfig.Path())
+			}
+			return s, asked, err
+		}
+	}
+	err = servesOne(ctx, client, name, roles)
+	if err == nil {
+		err = awsconfig.UseCredsd(s.Name, name)
+	}
+	if err != nil {
+		if row == nil || !signedIn(row) {
+			_, _ = client.SignOut(ctx, name)
+		}
+		return s, false, err
 	}
 	s.Credential, s.Storage = name, awsconfig.StorageDaemon
 	fmt.Fprintf(os.Stderr, "%s: this sign-in is now kept in credsd (to go back, set %s = %s under [sso-session %s] in %s)\n",
@@ -153,16 +210,22 @@ func moveToCredsd(ctx context.Context, client *credsd.Client, s awsconfig.SSOSes
 	if err := sso.Forget(s.Name, ssoRoles(roles)); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: could not delete the old sign-in's files: %v\n", s.Name, err)
 	}
-	return s, nil
+	return s, false, nil
 }
 
 // servesOne checks that credsd hands out credentials for one of the roles. The
 // catalog can hold roles since taken from the user, which AWS refuses, so it
-// tries a few.
+// tries a few; one the credential doesn't serve costs no call to AWS.
 func servesOne(ctx context.Context, client *credsd.Client, name string, roles []credsd.Role) error {
 	var err error
-	for _, r := range roles[:min(len(roles), 5)] {
-		if err = client.Serves(ctx, name, r); !credsd.HasCode(err, credsd.CodeProviderRefused) {
+	refused := 0
+	for _, r := range roles {
+		err = client.Serves(ctx, name, r)
+		switch {
+		case credsd.HasCode(err, credsd.CodeRoleNotAllowed):
+		case credsd.HasCode(err, credsd.CodeProviderRefused) && refused < 4:
+			refused++
+		default:
 			return err
 		}
 	}
@@ -235,7 +298,8 @@ func allowNewRoles(ctx context.Context, s awsconfig.SSOSession, found []sso.Acco
 	}
 }
 
-// profileRoles returns the roles of every profile on a session, managed or not.
+// profileRoles returns the roles of a session's profiles that can get them from
+// credsd, managed or not.
 func profileRoles(session string) ([]credsd.Role, error) {
 	profiles, err := awsconfig.SSOProfiles()
 	if err != nil {
@@ -243,7 +307,7 @@ func profileRoles(session string) ([]credsd.Role, error) {
 	}
 	var out []credsd.Role
 	for _, p := range profiles {
-		if p.SSOSession == session && p.AccountID != "" && p.RoleName != "" {
+		if p.SSOSession == session && p.FitsCredsd() {
 			out = append(out, credsd.Role{AccountID: p.AccountID, RoleName: p.RoleName})
 		}
 	}
@@ -312,7 +376,13 @@ func credsdSignedIn(ctx context.Context, credential string) bool {
 		return false
 	}
 	row, err := client.Find(ctx, credential)
-	return err == nil && row != nil && slices.Contains([]string{"active", "expiring", "expired"}, row.Status)
+	return err == nil && row != nil && signedIn(row)
+}
+
+// signedIn is whether a credential has a session, as far as its status tells:
+// credsd may still renew an expired one.
+func signedIn(row *credsd.Credential) bool {
+	return slices.Contains([]string{"active", "expiring", "expired"}, row.Status)
 }
 
 // credsdNote is expiryNote for a sign-in in credsd, which gives no expiry. An

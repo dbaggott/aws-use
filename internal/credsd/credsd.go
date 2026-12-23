@@ -48,6 +48,8 @@ const (
 	CodeReauthRequired   = "REAUTH_REQUIRED"
 	CodeApprovalRequired = "APPROVAL_REQUIRED"
 	CodeProviderRefused  = "PROVIDER_REFUSED"
+	CodeUnavailable      = "PROVIDER_UNAVAILABLE"
+	CodeRoleNotAllowed   = "ROLE_NOT_ALLOWED"
 	CodeAuthTimeout      = "AUTH_TIMEOUT"
 	CodeAuthCancelled    = "AUTH_CANCELLED"
 )
@@ -93,7 +95,11 @@ type Client struct{ socket string }
 // Connect returns a client once a daemon that speaks protocol has answered. Its
 // error is ErrUnavailable or ErrUnsupported.
 func Connect(ctx context.Context) (*Client, error) {
-	c := &Client{socket: SocketPath()}
+	socket, err := checkSocket(SocketPath())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	c := &Client{socket: socket}
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 	var health struct {
