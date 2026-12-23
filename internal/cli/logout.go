@@ -79,6 +79,11 @@ func logoutSession(ctx context.Context, session awsconfig.SSOSession, profiles [
 			roles = append(roles, sso.Role{AccountID: p.AccountID, RoleName: p.RoleName})
 		}
 	}
+	if session.Credential != "" {
+		// Files on the session, if any, are ones another tool left.
+		credsdErr := signOutOfCredsd(ctx, session)
+		return errors.Join(credsdErr, sso.Forget(session.Name, roles))
+	}
 	ctx, cancel := context.WithTimeout(ctx, logoutTimeout)
 	defer cancel()
 	newClient := func(region string) (sso.LogoutClient, error) { return newSSOClient(region) }

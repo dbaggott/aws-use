@@ -73,7 +73,7 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 	}
 	// The console signs in through the browser's own portal session, so check
 	// the role only with a CLI token that needs no browser.
-	if token, src := silentToken(ctx, session.Name, session.StartURL, session.Region); src != sso.NoToken {
+	if token, ok := quietToken(ctx, session); ok {
 		if ar, err = verifyRole(ctx, session, ar, token, search, "opening", false); err != nil {
 			return err
 		}
@@ -108,6 +108,17 @@ func runConsole(ctx context.Context, query []string, opts consoleOpts) error {
 		return fmt.Errorf("opening a browser: %w — open the URL above by hand, or re-run with --print", err)
 	}
 	return nil
+}
+
+// quietToken returns a token to check a role with, and whether there is a
+// sign-in to check it with at all, without a browser or a question. The token
+// is empty for a sign-in in credsd.
+func quietToken(ctx context.Context, s awsconfig.SSOSession) (string, bool) {
+	if s.Credential != "" {
+		return "", credsdSignedIn(ctx, s.Credential)
+	}
+	token, src := silentToken(ctx, s.Name, s.StartURL, s.Region)
+	return token, src != sso.NoToken
 }
 
 // consoleTarget picks the account/role to open. With no filter words it uses the

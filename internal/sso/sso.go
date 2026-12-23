@@ -160,16 +160,15 @@ func writeToken(sessionName string, t cachedToken) error {
 }
 
 // AcquireToken returns a usable access token for a session: a cached or
-// silently refreshed one, else an interactive login. A token that still works
+// silently refreshed one, else the one signIn gets. A token that still works
 // but can't be renewed signs in too, since the user is at the keyboard now and
-// would otherwise hit the ended session in the middle of their work. rerun is
-// as for Login.
-func AcquireToken(ctx context.Context, sessionName, startURL, region string, rerun []string) (string, error) {
+// would otherwise hit the ended session in the middle of their work.
+func AcquireToken(ctx context.Context, sessionName, startURL, region string, signIn func() (string, error)) (string, error) {
 	switch tok, src := SilentToken(ctx, sessionName, startURL, region); src {
 	case Cached, Refreshed:
 		return tok, nil
 	}
-	return Login(ctx, sessionName, startURL, region, rerun)
+	return signIn()
 }
 
 // TokenSource is where SilentToken found a token.
@@ -238,7 +237,7 @@ func Login(ctx context.Context, sessionName, startURL, region string, rerun []st
 
 // loginFlow runs the interactive sign-in Login announces. Swapped out by tests.
 var loginFlow = func(ctx context.Context, sessionName, startURL, region string, rerun []string) (string, error) {
-	if device, detected := useDeviceCode(os.Getenv, runtime.GOOS, os.Stderr); device {
+	if device, detected := UseDeviceCode(); device {
 		return loginDeviceCode(ctx, sessionName, startURL, region, !detected)
 	}
 	return loginPKCE(ctx, sessionName, startURL, region, rerun)
@@ -261,6 +260,12 @@ func shellQuote(w string) string {
 		return w
 	}
 	return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+}
+
+// UseDeviceCode is whether an interactive sign-in here should use a device
+// code, and whether that was detected rather than asked for.
+func UseDeviceCode() (device, detected bool) {
+	return useDeviceCode(os.Getenv, runtime.GOOS, os.Stderr)
 }
 
 // useDeviceCode is whether to sign in with a device code, and whether the
@@ -319,7 +324,7 @@ var loginDeviceCode = func(ctx context.Context, sessionName, startURL, region st
 		return "", fmt.Errorf("starting device authorization: %w", err)
 	}
 
-	promptDeviceCode(os.Stderr, browser.Open, aws.ToString(auth.VerificationUriComplete),
+	PromptDeviceCode(os.Stderr, browser.Open, aws.ToString(auth.VerificationUriComplete),
 		aws.ToString(auth.UserCode), openBrowser)
 
 	interval := time.Duration(auth.Interval) * time.Second
@@ -374,15 +379,24 @@ var loginDeviceCode = func(ctx context.Context, sessionName, startURL, region st
 	}
 }
 
-// promptDeviceCode tells the user where to approve the sign-in and with which
+// PromptDeviceCode tells the user where to approve the sign-in and with which
 // code, and with openBrowser opens that URL with open as well.
-func promptDeviceCode(w io.Writer, open func(string) error, url, code string, openBrowser bool) {
+func PromptDeviceCode(w io.Writer, open func(string) error, url, code string, openBrowser bool) {
 	if !openBrowser {
 		_, _ = fmt.Fprintf(w, "Visit %s in a browser to sign in. Verification code: %s\n", url, code)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "Opening %s\n", url)
 	_, _ = fmt.Fprintf(w, "If the browser does not open, visit it manually. Verification code: %s\n", code)
+	_ = open(url)
+}
+
+// PromptBrowser opens the sign-in page at url with open, and tells the user so.
+// rerun is as for Login.
+func PromptBrowser(w io.Writer, open func(string) error, url string, rerun []string) {
+	_, _ = fmt.Fprintf(w, "Opening %s\n", url)
+	_, _ = fmt.Fprintln(w, "Complete the sign-in in your browser…")
+	_, _ = fmt.Fprintf(w, "Not at this machine's screen? Press Ctrl-C and run: %s\n", deviceCodeRerun(rerun))
 	_ = open(url)
 }
 
@@ -642,10 +656,7 @@ func loginPKCE(ctx context.Context, sessionName, startURL, region string, rerun 
 	go func() { _ = srv.Serve(ln) }()
 	defer func() { _ = srv.Shutdown(context.Background()) }()
 
-	fmt.Fprintf(os.Stderr, "Opening %s\n", authURL)
-	fmt.Fprintln(os.Stderr, "Complete the sign-in in your browser…")
-	fmt.Fprintf(os.Stderr, "Not at this machine's screen? Press Ctrl-C and run: %s\n", deviceCodeRerun(rerun))
-	_ = browser.Open(authURL)
+	PromptBrowser(os.Stderr, browser.Open, authURL, rerun)
 
 	var code string
 	select {

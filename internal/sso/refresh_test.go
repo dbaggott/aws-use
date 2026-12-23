@@ -172,7 +172,9 @@ func TestAcquireToken(t *testing.T) {
 			var tok string
 			var err error
 			_ = stderrOf(t, func() {
-				tok, err = AcquireToken(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1", nil)
+				tok, err = AcquireToken(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1", func() (string, error) {
+					return Login(context.Background(), "acme", "https://acme.awsapps.com/start", "us-east-1", nil)
+				})
 			})
 			if tok != c.wantToken || !errors.Is(err, c.wantErr) || *logins != c.wantLogins {
 				t.Errorf("AcquireToken = %q, %v after %d sign-ins; want %q, %v after %d",

@@ -90,17 +90,22 @@ func Reconcile(want []SessionRoles, remove, declined []string, now time.Time) (R
 		return Result{}, err
 	}
 	res := reconcile(f, want, remove, declined, now)
+	return res, save(f)
+}
+
+// save writes f to the config file.
+func save(f *ini.File) error {
 	path := Path()
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return Result{}, err
+			return err
 		}
 	}
 	var buf bytes.Buffer
 	if _, err := f.WriteTo(&buf); err != nil {
-		return Result{}, err
+		return err
 	}
-	return res, atomicfile.Write(path, emptyValueRe.ReplaceAll(buf.Bytes(), []byte(" =")), 0o600)
+	return atomicfile.Write(path, emptyValueRe.ReplaceAll(buf.Bytes(), []byte(" =")), 0o600)
 }
 
 // Write keys as "key = value", the form `aws configure` writes, rather than
@@ -138,7 +143,7 @@ func addSessions(f *ini.File, want []SessionRoles) error {
 		for _, kv := range [][2]string{
 			{"sso_start_url", w.Session.StartURL},
 			{"sso_region", w.Session.Region},
-			{"sso_registration_scopes", "sso:account:access"},
+			{"sso_registration_scopes", defaultScope},
 			{KeyDefaultRegion, w.Session.ProfileRegion()},
 		} {
 			sec.Key(kv[0]).SetValue(kv[1])
@@ -211,6 +216,7 @@ func reconcile(f *ini.File, want []SessionRoles, remove, declined []string, now 
 			p.SSOSession = w.Session.Name
 			p.Region = w.Session.ProfileRegion()
 			p.Managed = true
+			p.Credential = w.Session.Credential
 			desired = append(desired, p)
 		}
 	}
@@ -354,11 +360,16 @@ func moveProfile(f *ini.File, from, to string) {
 // already holding its value is left as it is, so an unchanged block is written
 // back byte for byte. region is the user's once set: it is written only on a
 // block with no region, missing or empty, as profileFrom reads it.
+// credential_daemon belongs to the session, so a block that changes session
+// drops the old one's.
 func writeProfile(f *ini.File, p Profile) {
 	sec := lookup(f, profileBlock, p.Name)
 	if sec == nil {
 		// NewSection fails only on an empty name, and a profile name never is.
 		sec, _ = f.NewSection(profileHeader(p.Name))
+	}
+	if value(sec, "sso_session") != p.SSOSession {
+		sec.DeleteKey(keyCredential)
 	}
 	for _, kv := range [][2]string{
 		{"sso_session", p.SSOSession},
@@ -376,4 +387,5 @@ func writeProfile(f *ini.File, p Profile) {
 			sec.Key(kv[0]).SetValue(kv[1])
 		}
 	}
+	joinCredsd(sec, p.Credential)
 }

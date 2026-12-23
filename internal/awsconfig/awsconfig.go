@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/dbaggott/aws-use/internal/credsd"
 	"gopkg.in/ini.v1"
 )
 
@@ -27,6 +28,27 @@ type SSOSession struct {
 	// DefaultRegion is the block's aws_use_default_region value, or empty when
 	// the key is missing or empty. ProfileRegion is the region it decides.
 	DefaultRegion string
+	// Storage is the block's credential_storage value, the AWS CLI's setting
+	// for where the session's sign-in goes: StorageDaemon, StorageFile or
+	// empty.
+	Storage string
+	// Credential names the credsd credential that holds the session's sign-in,
+	// from the credential_daemon key of its profiles, or is empty when the
+	// sign-in is in files.
+	Credential string
+	// CredentialInferred is whether Credential is only the default name, on a
+	// session left with no profile to name one. credsd may not have it.
+	CredentialInferred bool
+	// PartlyInCredsd is whether some of the session's profiles name a
+	// Credential and others that could don't.
+	PartlyInCredsd bool
+	// KeptCredsd is whether the user chose to stay with credsd when it was
+	// unavailable (aws_use_kept_credsd = true).
+	KeptCredsd bool
+	// FitsCredsd is whether credsd can hold the session's sign-in: it has a
+	// profile that can get its role there, none that reads the token itself for
+	// want of an account and role, and only the default scope.
+	FitsCredsd bool
 }
 
 // ProfileRegion is the region `aws-use sync` gives a profile of this session
@@ -50,6 +72,17 @@ type Profile struct {
 	// account/role catalog is the managed blocks.
 	Managed     bool
 	AccountName string
+	// Credential is the profile's credential_daemon value: the credsd
+	// credential it gets its role from, or empty.
+	Credential string
+	// otherSource is whether the profile gets its credentials some other way,
+	// despite its SSO keys. The AWS CLI refuses credential_daemon beside it.
+	otherSource bool
+}
+
+// FitsCredsd is whether the profile can get its role from credsd.
+func (p Profile) FitsCredsd() bool {
+	return p.SSOSession != "" && p.AccountID != "" && p.RoleName != "" && !p.otherSource
 }
 
 const (
@@ -60,6 +93,19 @@ const (
 	// KeyDefaultRegion is the [sso-session] key holding the region new
 	// profiles of the session get.
 	KeyDefaultRegion = "aws_use_default_region"
+
+	keyKeptCredsd = "aws_use_kept_credsd"
+
+	// The AWS CLI's keys for credsd.
+	keyCredential = "credential_daemon"
+	// KeyStorage is the [sso-session] key that says where its sign-in goes.
+	KeyStorage = "credential_storage"
+
+	// Values of KeyStorage.
+	StorageDaemon = "daemon"
+	StorageFile   = "file"
+
+	defaultScope = "sso:account:access"
 )
 
 // Path returns the AWS config file path, honoring AWS_CONFIG_FILE.
@@ -103,15 +149,44 @@ func SSOSessions() ([]SSOSession, error) {
 		return nil, err
 	}
 	var out []SSOSession
+	ps := profiles(f)
 	for _, b := range blocks(f, ssoSessionBlock) {
-		out = append(out, SSOSession{
+		s := SSOSession{
 			Name:          b.name,
 			StartURL:      value(b.sec, "sso_start_url"),
 			Region:        value(b.sec, "sso_region"),
 			Synced:        value(b.sec, keySynced),
 			Declined:      value(b.sec, keyDeclined),
 			DefaultRegion: value(b.sec, KeyDefaultRegion),
-		})
+			Storage:       strings.ToLower(value(b.sec, KeyStorage)),
+			KeptCredsd:    strings.EqualFold(value(b.sec, keyKeptCredsd), "true"),
+		}
+		scopes := value(b.sec, "sso_registration_scopes")
+		fits, any := scopes == "" || scopes == defaultScope, false
+		bare := false
+		for _, p := range ps {
+			if p.SSOSession != s.Name {
+				continue
+			}
+			switch {
+			case p.otherSource:
+			case !p.FitsCredsd():
+				fits = false
+			default:
+				any = true
+				bare = bare || p.Credential == ""
+				if s.Credential == "" {
+					s.Credential = p.Credential
+				}
+			}
+		}
+		s.PartlyInCredsd = s.Credential != "" && bare
+		s.FitsCredsd = fits && any
+		if fits && !any && s.Storage == StorageDaemon && s.Synced != "" {
+			// A sync removed the last profile, and credsd still holds the sign-in.
+			s.Credential, s.CredentialInferred = credsd.CredentialName(s.Name), true
+		}
+		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -144,6 +219,8 @@ func profileFrom(name string, sec *ini.Section) Profile {
 		Region:      value(sec, "region"),
 		Managed:     isManaged(sec),
 		AccountName: value(sec, keyAccountName),
+		Credential:  value(sec, keyCredential),
+		otherSource: sec.HasKey("role_arn") || sec.HasKey("web_identity_token_file"),
 	}
 }
 

@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/dbaggott/aws-use/internal/awsconfig"
+	"github.com/dbaggott/aws-use/internal/credsd"
 	"github.com/dbaggott/aws-use/internal/sso"
 )
 
@@ -31,8 +33,14 @@ func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile
 	}
 	status, err := checkRole(ctx, s, block, token)
 	if status == sso.TokenInvalid && mayLogin {
-		fmt.Fprintf(os.Stderr, "%s: AWS rejected the SSO token\n", s.Name)
-		if token, err = login(ctx, s.Name, s.StartURL, s.Region, rerunFrom(ctx)); err == nil {
+		if s.Credential == "" {
+			fmt.Fprintf(os.Stderr, "%s: AWS rejected the SSO token\n", s.Name)
+		}
+		inCredsd := s.Credential != ""
+		if s, token, err = browserSignIn(ctx, s); err != nil && inCredsd {
+			// Unlike a token AWS rejected, there was no sign-in to go on with.
+			return p, err
+		} else if err == nil {
 			status, err = checkRole(ctx, s, block, token)
 		} else {
 			status = sso.CheckFailed
@@ -53,7 +61,7 @@ func verifyRole(ctx context.Context, s awsconfig.SSOSession, p awsconfig.Profile
 // checkRole runs sso.CheckRole on a profile block's account and role, within
 // roleCheckTimeout and behind the spinner.
 func checkRole(ctx context.Context, s awsconfig.SSOSession, block awsconfig.Profile, token string) (sso.RoleStatus, error) {
-	client, err := newSSOClient(s.Region)
+	listing, err := listingFor(ctx, s)
 	if err != nil {
 		return sso.CheckFailed, err
 	}
@@ -62,9 +70,13 @@ func checkRole(ctx context.Context, s awsconfig.SSOSession, block awsconfig.Prof
 	status := sso.CheckFailed
 	err = spin("checking "+block.RoleName+" in "+accountCell(block.AccountName, block.AccountID), func() error {
 		var err error
-		status, err = sso.CheckRole(ctx, client, token, block.AccountID, block.RoleName)
+		status, err = sso.CheckRole(ctx, listing, token, block.AccountID, block.RoleName)
 		return err
 	})
+	if slices.Contains(unserved(listing), credsd.Role{AccountID: block.AccountID, RoleName: block.RoleName}) {
+		fmt.Fprintf(os.Stderr, "aws-use: credsd won't serve %s in %s until you approve it; run `aws-use sync %s`\n",
+			block.RoleName, accountCell(block.AccountName, block.AccountID), s.Name)
+	}
 	return status, err
 }
 

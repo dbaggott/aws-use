@@ -11,7 +11,7 @@ $ aws-use acme prod admin
 
 * **No profiles to write:** Every account and role you can assume is discovered from your SSO login, and `aws-use sync` writes a profile to `~/.aws/config` for each of them.
 * **Type what you mean:** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately; otherwise the picker opens with your words already typed, and narrows as you keep typing. The roles you use most, and most recently, come first.
-* **Logs in for you:** Switching renews your session silently, and opens the browser only when it has to. It shares the `aws sso login` token cache.
+* **Logs in for you:** Switching renews your session silently, and opens the browser only when it has to. It shares the `aws sso login` token cache, or [credsd](#sign-ins-in-credsd) when you have that set up.
 * **All your orgs in one place:** Work, client, and personal SSO sessions live in one list.
 * **Plain AWS profiles:** Sets `AWS_PROFILE` to a standard SSO profile, so the AWS CLI, Terraform, and SDKs just work.
 * **Console in one command:** `aws-use console` opens the AWS console for any account/role, even without switching your shell.
@@ -85,6 +85,16 @@ aws-use console --print                                 # print the link instead
 | `AWS_USE_UPDATE_CHECK` | `0` or `false` turns off the upgrade offer and its background release check. `aws-use self-upgrade` still works. |
 | `XDG_CACHE_HOME` | Where aws-use keeps the latest release it found and the release you last declined: `$XDG_CACHE_HOME/aws-use/`, or `~/.cache/aws-use/` when it's unset, on every platform. |
 | `XDG_STATE_HOME` | Where aws-use keeps the history of the roles you switch to and open the console for, which puts your most-used roles first in the picker after the active one: `$XDG_STATE_HOME/aws-use/usage.json`, or `~/.local/state/aws-use/usage.json` when it's unset, on every platform. Roles unused for 90 days drop out of it. Deleting the file resets the order. |
+
+## Sign-ins in credsd
+
+[credsd](https://github.com/aws/credential-daemon), the AWS credential daemon, keeps a sign-in encrypted instead of in a plaintext file. When it is set up, aws-use follows: the next time a portal needs a browser sign-in, that sign-in goes to credsd, the portal's profiles get their credentials from it (`credential_daemon`), and the old token file is deleted. Set up means that it answers where the AWS CLI looks for it, `~/.aws/credential-daemon.sock` or `AWS_CREDENTIAL_DAEMON_SOCKET`. Without it, nothing changes.
+
+* **Your other tools must support credsd too.** One that doesn't can't use a portal that has moved. As of December 2026 that includes the stable AWS CLI and Terraform.
+* **Going back:** set `credential_storage = file` in the portal's `[sso-session]` block, and the next switch or `sync` goes back to files. The same line keeps a portal out of credsd. If credsd itself is gone, a switch or `sync` in a terminal asks once whether to stop using it. If a sign-in through credsd fails, the switch fails too, and says how to use files instead.
+* **New roles need your approval.** credsd serves only the roles you had when the portal moved, or, if you had already set the portal up in credsd, those you allowed there. When `aws-use sync` finds new ones, it shows the command that approves them; run `sync` again after it, which signs in again.
+* **A portal stays in files** when it has just been added, until the first sign-in after its first `sync`; when one of its profiles names no account and role; or when it has more than the default `sso_registration_scopes`, since other tools then read its token file.
+* `ls` and `current` say whether you are logged in, but not until when, which credsd doesn't tell. `aws sso logout` leaves sign-ins that aws-use made in credsd; use `aws-use logout`.
 
 <details>
 <summary>Console caveats</summary>

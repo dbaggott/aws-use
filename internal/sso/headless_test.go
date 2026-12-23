@@ -82,7 +82,7 @@ func TestPromptDeviceCode(t *testing.T) {
 			var opened []string
 			open := func(u string) error { opened = append(opened, u); return nil }
 			var out bytes.Buffer
-			promptDeviceCode(&out, open, url, code, openBrowser)
+			PromptDeviceCode(&out, open, url, code, openBrowser)
 
 			want := 0
 			if openBrowser {

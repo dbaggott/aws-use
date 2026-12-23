@@ -202,6 +202,7 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("AWS_CREDENTIAL_DAEMON_SOCKET", "") // so any credsd is looked for under HOME
 	t.Setenv("AWS_PROFILE", "")
 	t.Setenv("AWS_USE_PROFILE_TEMPLATE", "{account}-{role}")
 	tr = &tracker{inflight: map[string]int{}, maxInflight: map[string]int{}}
@@ -222,7 +223,9 @@ func stubAWS(t *testing.T) (acmeAPI, betaAPI *stubSSO, tr *tracker) {
 		tr.mu.Unlock()
 		return &ssoClient{stubSSO: byRegion[region]}, nil
 	}
-	acquireToken = func(context.Context, string, string, string, []string) (string, error) { return "token", nil }
+	acquireToken = func(context.Context, string, string, string, func() (string, error)) (string, error) {
+		return "token", nil
+	}
 	silentToken = func(context.Context, string, string, string) (string, sso.TokenSource) { return "token", sso.Cached }
 	login = func(_ context.Context, session, _, _ string, _ []string) (string, error) {
 		t.Errorf("unexpected browser sign-in to %s", session)
