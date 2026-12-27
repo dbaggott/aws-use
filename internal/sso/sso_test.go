@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,11 +132,26 @@ func TestCallbackIgnoresWrongState(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/callback?state=good&code=real", nil))
-	if body := rec.Body.String(); !strings.Contains(body, "signed in to acme") {
+	if body := rec.Body.String(); !strings.Contains(body, "<title>Signed in to acme ") {
 		t.Errorf("success page = %q, want it to name the session", body)
 	}
 	if res := <-results; res.code != "real" || res.err != nil {
 		t.Errorf("result = %+v, want code real", res)
+	}
+}
+
+// The session name comes from the user's config and the error from the request,
+// so neither may become markup.
+func TestCallbackPageEscapes(t *testing.T) {
+	const markup = "<script>x</script>"
+	for _, q := range []string{"state=s&code=c", "state=s&error=" + url.QueryEscape(markup)} {
+		rec := httptest.NewRecorder()
+		callbackHandler(markup, "s", make(chan callbackResult, 1)).
+			ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/callback?"+q, nil))
+		body := rec.Body.String()
+		if strings.Contains(body, markup) || !strings.Contains(body, "&lt;script&gt;") {
+			t.Errorf("%s: page doesn't show the text escaped:\n%s", q, body)
+		}
 	}
 }
 
