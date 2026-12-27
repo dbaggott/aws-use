@@ -791,18 +791,25 @@ func callbackHandler(sessionName, state string, results chan<- callbackResult) h
 		var res callbackResult
 		switch {
 		case qs.Get("error") != "" && (got == state || got == ""):
-			http.Error(w, "aws-use: sign-in failed: "+qs.Get("error"), http.StatusBadRequest)
+			callbackPage{
+				Problem: "AWS reported: " + qs.Get("error"),
+				Next:    "Return to your terminal and run the command again.",
+			}.write(w)
 			res.err = fmt.Errorf("authorization failed: %s", qs.Get("error"))
 		case got != state:
-			http.Error(w, "aws-use: state mismatch", http.StatusBadRequest)
+			callbackPage{
+				Problem: "This page doesn't belong to the sign-in in progress.",
+				Next:    "Finish in the tab aws-use opened, or return to your terminal and run the command again.",
+			}.write(w)
 			return
 		case qs.Get("code") == "":
-			http.Error(w, "aws-use: no authorization code", http.StatusBadRequest)
+			callbackPage{
+				Problem: "AWS didn't send an authorization code.",
+				Next:    "Return to your terminal and run the command again.",
+			}.write(w)
 			res.err = errors.New("no authorization code in callback")
 		default:
-			// Plain text, so a session name can't become markup.
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = fmt.Fprintf(w, "aws-use: signed in to %s — you can close this window.\n", sessionName)
+			callbackPage{Session: sessionName}.write(w)
 			res.code = qs.Get("code")
 		}
 		select {

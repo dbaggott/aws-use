@@ -1,0 +1,1 @@
+- The page the browser shows at the end of a sign-in is now designed rather than a line of plain text: it names the session you signed in to, or says what went wrong and what to do next.
