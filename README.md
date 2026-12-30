@@ -103,8 +103,11 @@ Long-term access keys work for anyone who copies them, until someone remembers t
 Your AI agent can take you through the switch. Give it this:
 
 ```text
-Follow https://github.com/dbaggott/aws-use/blob/main/docs/move-off-access-keys.md
-to move me from long-term AWS access keys to role-based access.
+Move me from long-term AWS access keys to role-based access by following
+https://github.com/dbaggott/aws-use/blob/main/docs/move-off-access-keys.md
+
+Read the whole guide first, not a summary. If you can't, stop and tell me.
+Ask me before you change anything.
 ```
 
 It looks at what you have, then works the way you do: in your Terraform or other infrastructure code if you use it, and with the AWS CLI otherwise. It asks before it changes anything, and your keys keep working until you've used the new access. A few steps in the AWS console are yours. You need admin access to the AWS account, or someone who has it; without it, the agent writes the request to send them.

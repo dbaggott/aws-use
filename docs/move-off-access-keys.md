@@ -250,7 +250,7 @@ Then replace each use with what fits it:
 | :--- | :--- |
 | Their shell and local tools | `aws-use`, with the key's `export` lines removed |
 | A script or tool that names a profile | The new profile's name, from `aws-use ls` or `~/.aws/config` |
-| A local program that takes only environment variables | `aws configure export-credentials --profile <new profile> --format env`, run each time |
+| A local program that takes only environment variables | `(creds="$(aws configure export-credentials --profile <new profile> --format env)" && eval "$creds" && <program>)`, run each time. Never run the `aws` command in it by itself: it prints the secret key |
 | GitHub Actions, GitLab CI and other CI | [An OIDC identity provider and a role](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.md), limited to the repository and branch |
 | EC2, ECS, EKS, Lambda | The role attached to the instance, task, pod or function |
 | Servers outside AWS | [IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html) |
