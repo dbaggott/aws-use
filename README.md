@@ -29,7 +29,7 @@ work:
   added    work-acme-staging-ReadOnlyAccess
 ```
 
-**Takes you at your word.** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately; anything else opens a picker that narrows as you type, with the roles you use most first:
+**Takes you at your word.** `prod` matches `acme-production` and `admin` matches `AdministratorAccess`. A unique match switches immediately, and so does a clear best one. Otherwise a picker opens and narrows as you type, with the roles you use most first:
 
 ```console
 $ aws-use admin
@@ -76,7 +76,7 @@ On Linux, or macOS without Homebrew ([options](docs/reference.md#installing-with
 curl -fsSL https://raw.githubusercontent.com/dbaggott/aws-use/main/install.sh | sh
 ```
 
-Then add the shell hook to `~/.zshrc` or `~/.bashrc` and open a new shell. It's required: it's what lets `aws-use` set `AWS_PROFILE`. It also makes `au` a short alias, unless `au` is taken.
+Then add the shell hook to `~/.zshrc` or `~/.bashrc` and open a new shell. If you used `install.sh`, `~/.local/bin` has to be on your `PATH` above this line; the script prints the line to add when it isn't. It's required: it's what lets `aws-use` set `AWS_PROFILE`. It also makes `au` a short alias, unless `au` is taken.
 
 ```sh
 eval "$(aws-use shellenv)"
@@ -109,7 +109,7 @@ The [reference](docs/reference.md) covers every command, setting and edge case.
 | Expired sign-in | A command fails, then you run `aws sso login` | Renewed, or signed in again, as you switch |
 | Role taken away | A command fails | Checked with AWS before switching |
 
-* **What it changes:** in `~/.aws/config`, only the profiles it manages, marked `aws_use_managed = true`, and your portals' `[sso-session]` blocks. A profile you wrote is left alone unless it has exactly the name aws-use gives a role.
+* **What it changes:** in `~/.aws/config`, only the profiles it manages, marked `aws_use_managed = true`, and your portals' `[sso-session]` blocks. A profile you wrote is left alone, with two exceptions: `sync` takes over one that has exactly the name it gives a role, and moving a portal into or out of credsd sets or removes `credential_daemon` on every profile that uses the portal.
 * **Lock-in:** none. The profiles are standard ones, and work without aws-use.
 * **Where sign-ins are kept:** where `aws sso login` keeps them, in unencrypted files under `~/.aws/sso/cache`, or encrypted in [credsd](docs/reference.md#sign-ins-in-credsd), the AWS credential daemon, when that is set up.
 * **What it talks to:** AWS, and GitHub for new releases (`AWS_USE_UPDATE_CHECK=0` turns off the check). It sends no telemetry.
@@ -122,8 +122,8 @@ Instructions for an agent helping someone install, configure or use aws-use.
 ### Set it up
 
 1. Check what is there: `command -v aws-use`, and `grep -A6 '^\[sso-session' ~/.aws/config`.
-2. Decide where sign-ins will be kept, by [Recommend credsd when it is ready](#recommend-credsd-when-it-is-ready). Do this before anyone signs in: if credsd is running, aws-use moves sign-ins into it.
-3. Install it as [above](#install), and add the hook to the user's shell startup file if it isn't there.
+2. Decide where sign-ins will be kept, by [Recommend credsd when it is ready](#recommend-credsd-when-it-is-ready). If credsd is running, aws-use moves each portal into it by itself, at the first browser sign-in after the portal's first sync.
+3. Install it as [above](#install), and add the hook, and the `PATH` line if `install.sh` printed one, to the user's shell startup file if they aren't there.
 4. Add the portal. Get its start URL from the user, never by guessing. Then ask them to run `aws-use sync <start-url>` in their own terminal, since adding a portal asks questions. If they want you to do it, write the block yourself and run `aws-use sync <name>`:
 
    ```ini
@@ -135,7 +135,8 @@ Instructions for an agent helping someone install, configure or use aws-use.
    ```
 
    A sign-in opens the user's browser, or over SSH prints a URL and a code to give them. Tell them first, and allow the command five minutes.
-5. Confirm with `aws-use ls`, and have the user open a new shell and switch.
+5. A new portal's first sign-in is always kept in files. If you decided on credsd, move it now, as [below](#recommend-credsd-when-it-is-ready); if you decided on files and credsd is running, set `credential_storage = file` now.
+6. Confirm with `aws-use ls`, and have the user open a new shell and switch.
 
 ### Use it
 
@@ -144,17 +145,20 @@ You can't switch the user's shell. Give them the command, such as `aws-use prod 
 For your own commands, switch and run in the same shell call:
 
 ```sh
-out="$(command aws-use prod readonly)" && eval "$out" && aws sts get-caller-identity
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+out="$(command aws-use work 123456789012 ReadOnlyAccess)" && eval "$out" && aws sts get-caller-identity
 ```
 
-Keep that form. It works with or without the hook, and stops when the switch fails, where `eval "$(aws-use …)"` would go on under whatever identity was there before.
+Keep that form. It works with or without the hook, and stops when the switch fails, where `eval "$(aws-use …)"` would go on under whatever identity was there before. The `unset` matters because AWS tools prefer keys in the environment to `AWS_PROFILE`.
 
 * Use the least privileged role that does the job, and ask before using one that can change things.
-* Without a terminal there is no picker. Words that match several roles fail and list their profile names: add words, or pass the account ID and exact role name.
+* Name the role exactly, by session, account ID and role name from `aws-use ls`. Looser words can switch to a role you didn't mean, since one clear best match wins even when others match too: with roles `Admin` and `AdminReadOnly`, `admin` picks `Admin`. Leave the session name out when only one session is set up.
+* Check that the account and role `get-caller-identity` prints are the ones you asked for before you go on.
+* Without a terminal there is no picker. Words with no clear best match fail, and list the profile names they match.
 * A listed profile name also works directly, as in `aws --profile work-acme-production-ReadOnlyAccess …`.
 * If a role is missing, run `aws-use sync <session>`: the list is only as fresh as the last sync.
 * `aws-use ls` and `current` are safe to run at any time once a portal is synced. A switch or `sync` may open a browser to sign in.
-* Never read or print the files under `~/.aws/sso/cache`: they hold live tokens.
+* Never read or print `~/.aws/credentials` or the files under `~/.aws/sso/cache` and `~/.aws/cli/cache`: they hold live keys and tokens.
 
 ### Recommend credsd when it is ready
 
@@ -168,7 +172,7 @@ Check now rather than trusting what you remember, since support is arriving rele
 
 Then:
 
-* **All three hold: recommend credsd, and offer to set it up now.** Say why: their sign-ins stop sitting in readable files. Install it by [AWS's guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-credsd-install.html), remove any `credential_storage = file` from the portal's `[sso-session]` block, and run `aws-use sync <session>`. To move a portal that is still signed in, run `aws-use logout <session>` first, after telling the user it signs them out. aws-use says `this sign-in is now kept in credsd` when it has moved.
+* **All three hold: recommend credsd, and offer to set it up now.** Say why: their sign-ins stop sitting in readable files. Install it by [AWS's guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-credsd-install.html), remove any `credential_storage = file` from the portal's `[sso-session]` block, and run `aws-use sync <session>`. A portal that is still signed in, as a new one is, doesn't move until it signs in again: run `aws-use logout <session>` before that `sync`, after telling the user it signs them out. aws-use says `this sign-in is now kept in credsd` when it has moved.
 * **Only the preview label stands in the way:** tell the user it works with their tools but AWS advises against production use, and let them choose.
 * **A tool can't read it yet:** stay with files. Tell the user which tool is holding them back, and that credsd is worth moving to once it catches up. If credsd is already running, put `credential_storage = file` in each portal's `[sso-session]` block, or aws-use will move it at the next browser sign-in.
 
