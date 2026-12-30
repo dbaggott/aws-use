@@ -5,7 +5,7 @@ Switch your shell to any AWS account and role you can reach through IAM Identity
 ```console
 $ aws-use prod admin
   SESSION  ACCOUNT                         ROLE
-* work     acme-production (123456789012)  AdministratorAccess  (expires in 8h0m)
+* work     acme-production (123456789012)  AdministratorAccess  (expires in 1h0m)
 
 $ aws s3 ls        # the AWS CLI, Terraform and SDKs now use that role
 ```
@@ -48,7 +48,7 @@ $ aws-use ls
   SESSION   ACCOUNT                         ROLE
   personal  sandbox (456789012345)          AdministratorAccess
   work      acme-data (345678901234)        DataEngineer
-* work      acme-production (123456789012)  AdministratorAccess  (expires in 8h0m)
+* work      acme-production (123456789012)  AdministratorAccess  (expires in 1h0m)
   work      acme-production (123456789012)  ReadOnlyAccess
   work      acme-staging (234567890123)     AdministratorAccess
   work      acme-staging (234567890123)     ReadOnlyAccess
@@ -60,7 +60,7 @@ $ aws-use ls
 aws-use console staging admin
 ```
 
-**Stays signed in.** Switching renews your session silently, and opens the browser only when it can't.
+**Stays signed in.** The hour shown above is one token's life, not how often you sign in. Switching renews it silently, and opens the browser only when it can't.
 
 ## Install
 
