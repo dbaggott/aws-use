@@ -11,6 +11,15 @@ The end state: they sign in through a browser with MFA, `aws-use` switches their
 * **The old keys work until the last step.** Retire them only after the user has done real work through the new access.
 * **Ask before each change.** Looking is free. Before anything that creates, changes or deletes, in AWS or in the user's files, show what you will run and wait for a yes. One yes can cover one step's commands.
 * **Never see a secret.** Don't read or print `~/.aws/credentials`, a `.env` file, or the value of a key variable. Key IDs (`AKIA…`) are fine to show; secret keys, session tokens and passwords are not, so have the user type those where they are needed.
+* **Know who each command runs as.** A key in the environment silently wins over `AWS_PROFILE`, so a test of the new access can pass on the old key. From step 2 on, start each shell call with this, and check that the ARN is the one you mean:
+
+  ```sh
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  export AWS_PROFILE=<profile>
+  aws sts get-caller-identity
+  ```
+
+  If the only administrator credentials are a key in the environment, leave out the first two lines until step 4.
 * **Create no new access key**, not even a temporary one for this setup.
 * **Tell the user which steps are theirs.** Turning on Identity Center, setting a password and registering MFA happen in their browser. Give them the link and what to choose, then check the result yourself.
 * **AWS changes.** Where a command or console page doesn't match this guide, go by AWS's current documentation.
@@ -19,29 +28,31 @@ The end state: they sign in through a browser with MFA, `aws-use` switches their
 
 All of this only reads. An access-denied error means you don't know the answer, not that the answer is no.
 
-**The keys.** This prints each profile's key ID, never its secret. `AKIA` is a long-term key and `ASIA` a temporary one:
+**The keys.** This prints the key ID in the environment and in each profile, never a secret. `AKIA` is a long-term key and `ASIA` a temporary one:
 
 ```sh
 env | grep -o '^AWS_[A-Z_]*'    # names only
+echo "environment: ${AWS_ACCESS_KEY_ID:-none}"
 aws configure list-profiles | while IFS= read -r p; do
   printf '%s\t%s\n' "$p" "$(aws configure get aws_access_key_id --profile "$p")"
 done
 ```
 
-Run `aws sts get-caller-identity --profile <profile>` for each long-term key. Keys in the environment override profiles for most tools, but not for a command given `--profile`. An ARN ending in `:root` is a root user key, the most dangerous kind: tell the user, and put it first in line to retire.
+For each long-term key, run `aws sts get-caller-identity --profile <profile>`, or without `--profile` for the one in the environment. An ARN ending in `:root` is a root user key, the most dangerous kind: tell the user, and put it first in line to retire.
 
 **The organization and Identity Center,** using the profile with the most access:
 
 ```sh
 aws organizations describe-organization
 aws sso-admin list-instances --region-scope ALL_REGIONS
-grep -A6 '^\[sso-session' ~/.aws/config
+grep -E '^\[|sso_start_url|sso_region' ~/.aws/config
 ```
 
-* `AWSOrganizationsNotInUseException` means a standalone account. Otherwise `MasterAccountId` is the management account.
+* `AWSOrganizationsNotInUseException` means a standalone account. Otherwise `MasterAccountId` is the management account, and `FeatureSet` has to be `ALL` for Identity Center.
 * An older AWS CLI rejects `--region-scope`. Upgrade it, or run `list-instances --region <region>` for every region they might have used: without the flag it sees only one region.
 * Only an instance whose `OwnerAccountId` is the management account can give access to AWS accounts. Any other is an *account instance*, for applications only, and doesn't count here.
 * From a member account, an empty list doesn't prove there is no instance.
+* An `sso_start_url` in `~/.aws/config`, in an `[sso-session]` block or an older `[profile]` one, is an access portal they already have.
 
 **How they manage AWS.** Look in their repositories for Terraform or OpenTofu (`*.tf`), CDK, CloudFormation or Pulumi, and for anything already managing Identity Center (`aws_ssoadmin_`, `aws_identitystore_`, `AWS::SSO::`).
 
@@ -53,8 +64,9 @@ Then tell them what you found and which path they are on:
 | :--- | :--- |
 | They already have an access portal and roles in it | [Step 4](#4-connect-with-aws-use) |
 | An organization instance, and they administer it | [Step 3](#3-give-people-access) |
-| An organization without an instance, and they administer the management account | [Step 2](#2-turn-on-identity-center) |
+| An organization without an instance, and they administer the management account | [Step 2](#2-turn-on-identity-center). If `FeatureSet` isn't `ALL`, first [enable all features](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_org_support-all-features.html), which invited accounts must approve |
 | A standalone account that they own | [Step 2](#2-turn-on-identity-center) |
+| The same, with an account instance | Stop and ask. A standalone account can have only one instance, so this one would have to be deleted first, and the applications that use it lose their users |
 | Someone else administers the organization | [Ask the administrator](#ask-the-administrator) |
 
 ### Ask the administrator
@@ -63,7 +75,11 @@ Write the user a message to send, and stop until it is answered. It should ask f
 
 ### When Identity Center isn't possible
 
-If they can't use an organization, or decide against it in step 2, `aws login` (AWS CLI 2.32 or later) still replaces keys on their own machine: it turns a console sign-in into temporary credentials. See [AWS's guide](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html). aws-use doesn't work with it. Skip to [step 5](#5-move-everything-that-uses-the-old-keys), and read "the new profile" there as the one `aws login` made.
+If they can't use an organization, or decide against it in step 2, `aws login` (AWS CLI 2.32 or later) still replaces keys on their own machine: it turns a console sign-in into temporary credentials. aws-use doesn't work with it. On this path:
+
+1. Have them run `aws login --profile <name>`, following [AWS's guide](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html). Unless they sign in as root, which is no way to work day to day, their identity needs the `SignInLocalDevelopmentAccess` managed policy, which an administrator may have to attach. Their console user should have MFA.
+2. Skip steps 2 to 4, but do the two checks at the end of [step 4](#4-connect-with-aws-use), with this profile. The ARN is still their IAM user's, so run `aws configure list` too: the type beside `access_key` must be `login`.
+3. In steps 5 and 6, this profile takes the place of `aws-use` and of the new role. Keep the IAM user: it is what they sign in with. Only its keys go.
 
 ## 2. Turn on Identity Center
 
@@ -83,7 +99,7 @@ This is the user's step, in the console: no API or Terraform resource creates an
 4. If you will create users in step 3 by CLI or infrastructure code: under **Settings > Authentication > Standard authentication**, turn on **Send email OTP**. Such users have no password, and this lets them set one at first sign-in.
 5. Under **Settings > Authentication > Multi-factor authentication**, check that users are prompted for MFA, and that one without a device is required to register it at sign-in. These are the defaults.
 
-Confirm with `aws sso-admin list-instances --region <region>`: `Status` is `ACTIVE`, and `OwnerAccountId` is the management account.
+Confirm with `aws sso-admin list-instances --region <region>`: `Status` is `ACTIVE`, and `OwnerAccountId` is the management account. Note its `InstanceArn` and `IdentityStoreId`.
 
 ## 3. Give people access
 
@@ -101,7 +117,7 @@ Agree on this with the user before writing anything:
 * **It doesn't, or they have none:** run [the AWS CLI](#with-the-aws-cli) for them. Don't introduce Terraform for this.
 * **They would rather click:** give them the same decisions as steps for the Identity Center console: Users, then Permission sets, then AWS accounts.
 
-Either of the first two needs administrator credentials for the management account, used in the Identity Center region. (A delegated administrator account works too, except for access to the management account itself.) An existing admin key is fine for this one last job. Without one, `aws login --profile idc-setup` gives temporary credentials from the user's console sign-in.
+Either of the first two needs administrator credentials for the management account, used in the Identity Center region. (A delegated administrator account works too, except for access to the management account itself.) An existing admin key is fine for this one last job. Without one, have the user run `aws login --profile idc-setup`, which gives temporary credentials from their console sign-in, and use that profile. Check the identity first, as the ground rules say: it must be an administrator in the management account.
 
 First list what exists, and reuse it: `aws sso-admin list-permission-sets`, `aws identitystore list-users` and `aws identitystore list-groups`.
 
@@ -109,7 +125,7 @@ First list what exists, and reuse it: `aws sso-admin list-permission-sets`, `aws
 
 Follow the repository's own layout, naming, review and apply process. Run a plan and show it; let the user apply it the way they apply everything else. Import what already exists rather than creating it twice.
 
-This Terraform (AWS provider) gives one person two roles in one account. Its provider must use the Identity Center region:
+This Terraform (AWS provider) gives one person two roles in one account. Its provider must use the Identity Center region. If `list-instances` there shows more than one instance, set the first two locals to the organization instance's values instead:
 
 ```terraform
 data "aws_ssoadmin_instances" "this" {}
@@ -169,15 +185,14 @@ If the pipeline that applies this uses an access key itself, that key is one mor
 
 ### With the AWS CLI
 
-The same thing, one person with one role in one account. Run it as one script, with administrator credentials, then repeat from `create-permission-set` for each further role:
+The same thing. Fill in the values from step 2, and run it as one script:
 
 ```sh
 set -eu
 export AWS_PAGER="" AWS_REGION=<Identity Center region>
+instance=<InstanceArn>
+store=<IdentityStoreId>
 account=<account ID>
-
-instance=$(aws sso-admin list-instances --query 'Instances[0].InstanceArn' --output text)
-store=$(aws sso-admin list-instances --query 'Instances[0].IdentityStoreId' --output text)
 
 user=$(aws identitystore create-user --identity-store-id "$store" \
   --user-name jane --display-name "Jane Doe" \
@@ -185,20 +200,24 @@ user=$(aws identitystore create-user --identity-store-id "$store" \
   --emails Value=jane@example.com,Type=work,Primary=true \
   --query UserId --output text)
 
-set_arn=$(aws sso-admin create-permission-set --instance-arn "$instance" \
-  --name AdministratorAccess \
-  --query PermissionSet.PermissionSetArn --output text)
-aws sso-admin attach-managed-policy-to-permission-set --instance-arn "$instance" \
-  --permission-set-arn "$set_arn" \
-  --managed-policy-arn arn:aws:iam::aws:policy/AdministratorAccess
-
-aws sso-admin create-account-assignment --instance-arn "$instance" \
-  --permission-set-arn "$set_arn" \
-  --principal-type USER --principal-id "$user" \
-  --target-type AWS_ACCOUNT --target-id "$account"
+for role in AdministratorAccess ReadOnlyAccess; do
+  set_arn=$(aws sso-admin create-permission-set --instance-arn "$instance" \
+    --name "$role" --query PermissionSet.PermissionSetArn --output text)
+  aws sso-admin attach-managed-policy-to-permission-set --instance-arn "$instance" \
+    --permission-set-arn "$set_arn" \
+    --managed-policy-arn "arn:aws:iam::aws:policy/$role"
+  aws sso-admin create-account-assignment --instance-arn "$instance" \
+    --permission-set-arn "$set_arn" \
+    --principal-type USER --principal-id "$user" \
+    --target-type AWS_ACCOUNT --target-id "$account"
+done
 ```
 
-The assignment finishes in the background. Take `RequestId` from its output, and run `aws sso-admin describe-account-assignment-creation-status --instance-arn <instance> --account-assignment-creation-request-id <RequestId>` until `Status` is `SUCCEEDED`. `FAILED` comes with a `FailureReason`.
+If it stops partway, don't run it again whole: look up what it made, and create only the rest.
+
+Assignments finish in the background. For each `RequestId` it prints, run `aws sso-admin describe-account-assignment-creation-status --instance-arn <InstanceArn> --account-assignment-creation-request-id <RequestId>` until `Status` is `SUCCEEDED`. `FAILED` comes with a `FailureReason`.
+
+**Changing a permission set later:** a policy you add to one that is already assigned reaches the accounts only after `aws sso-admin provision-permission-set --instance-arn <InstanceArn> --permission-set-arn <arn> --target-type ALL_PROVISIONED_ACCOUNTS`. Terraform's policy attachment does this by itself.
 
 ### First sign-in
 
@@ -214,8 +233,8 @@ Follow [Set it up](agents.md#set-it-up) with the start URL and the Identity Cent
 
 Then prove the new access, in this order:
 
-1. **It signs in as the role.** Switch and check the identity the way [Use it](agents.md#use-it) says. The ARN contains `assumed-role/AWSReservedSSO_`. If it still shows the IAM user, a key in the environment is overriding the profile.
-2. **It does their work.** Have the user switch in their own shell and run what they do in a normal day: a Terraform plan, a deploy, `kubectl`. An access denied here is a permission to add in step 3, or a policy that [names the old user](#5-move-everything-that-uses-the-old-keys).
+1. **It signs in as the role.** Switch and check the identity the way [Use it](agents.md#use-it) says. The ARN contains `assumed-role/AWSReservedSSO_`.
+2. **It does their work.** In the user's own shell, have them run `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN`, switch, and check that `aws sts get-caller-identity` shows the role there too. Then have them do in that shell what they do in a normal day: a Terraform plan, a deploy, `kubectl`. An access denied here is a permission to [add to the permission set](#3-give-people-access), or a policy that [names the old user](#5-move-everything-that-uses-the-old-keys).
 
 ## 5. Move everything that uses the old keys
 

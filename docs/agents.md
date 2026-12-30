@@ -2,14 +2,14 @@
 
 Instructions for an agent helping someone install, configure or use aws-use. The [README](../README.md#is-it-a-fit) has the facts to judge whether it fits them, and the [reference](reference.md) covers every command and setting.
 
-**No access portal yet, or still on long-term access keys?** Start with [Move off access keys](move-off-access-keys.md), which sets up IAM Identity Center and comes back here to install aws-use.
+**No access portal yet?** Start with [Move off access keys](move-off-access-keys.md), which sets up IAM Identity Center and comes back here to install aws-use. If they have a portal but still use long-term keys too, set up aws-use here, then follow that guide to retire the keys.
 
 ## Set it up
 
 1. Check what is there: `command -v aws-use`, and `grep -A6 '^\[sso-session' ~/.aws/config`.
 2. Decide where sign-ins will be kept, by [Recommend credsd when it is ready](#recommend-credsd-when-it-is-ready). If credsd is running, aws-use moves each portal into it by itself, at the first browser sign-in after the portal's first sync.
 3. Install it as [the README says](../README.md#install), and add the hook, and the `PATH` line if `install.sh` printed one, to the user's shell startup file if they aren't there.
-4. Add the portal. Get its start URL from the user, never by guessing; if they have none, or sign in to AWS with access keys, follow [Move off access keys](move-off-access-keys.md) first. Then ask them to run `aws-use sync <start-url>` in their own terminal, since adding a portal asks questions. If they want you to do it, write the block yourself and run `aws-use sync <name>`:
+4. Add the portal. Get its start URL from the user, never by guessing (an older `[profile]` block in `~/.aws/config` may have it, as `sso_start_url`). If they have none, follow [Move off access keys](move-off-access-keys.md) first. Then ask them to run `aws-use sync <start-url>` in their own terminal, since adding a portal asks questions. If they want you to do it, write the block yourself and run `aws-use sync <name>`:
 
    ```ini
    [sso-session <name>]
